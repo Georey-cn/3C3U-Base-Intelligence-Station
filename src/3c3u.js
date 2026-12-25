@@ -1011,7 +1011,7 @@
       return { from: a, to: Math.min(b, now) };
     }
     if (mode === 'today') return { from: dayStart(todayStr(0)), to: null };  // 今天 = 当日 0 点到现在
-    return { from: now - 2 * 86400000, to: null };                           // 近三天 = 近 48 小时
+    return { from: now - 3 * 86400000, to: null };                           // 近三天 = 近 72 小时
   }
 
   function modeName(mode, rng) {
@@ -1765,7 +1765,7 @@
         <div class="pane" id="pane">
           <div class="mod">
             <div class="mhd">
-              <span class="dot" id="d1"></span><b>3C3U|禁止广告</b>
+              <span class="dot" id="d1"></span><b>3C3U|禁止广告#</b>
               <span class="sub" id="c1st">频道 · 0 条</span>
             </div>
             <div class="feed" id="c1list"></div>

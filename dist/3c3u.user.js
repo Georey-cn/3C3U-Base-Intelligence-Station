@@ -2,7 +2,7 @@
 // @name         3C3U 基地情报站 · 实时筛情报
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.6.0
+// @version      0.6.1
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.6.0';
+  const VER = '0.6.1';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -1032,7 +1032,7 @@
       return { from: a, to: Math.min(b, now) };
     }
     if (mode === 'today') return { from: dayStart(todayStr(0)), to: null };  // 今天 = 当日 0 点到现在
-    return { from: now - 2 * 86400000, to: null };                           // 近三天 = 近 48 小时
+    return { from: now - 3 * 86400000, to: null };                           // 近三天 = 近 72 小时
   }
 
   function modeName(mode, rng) {
@@ -1786,7 +1786,7 @@
         <div class="pane" id="pane">
           <div class="mod">
             <div class="mhd">
-              <span class="dot" id="d1"></span><b>3C3U|禁止广告</b>
+              <span class="dot" id="d1"></span><b>3C3U|禁止广告#</b>
               <span class="sub" id="c1st">频道 · 0 条</span>
             </div>
             <div class="feed" id="c1list"></div>

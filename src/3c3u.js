@@ -933,7 +933,8 @@
       }
       const d = (json && json.data) || {};
       const feeds = d.vecFeed || [];
-      boardCursor[b.id] = d.feedAttchInfo || '';   // 往上翻的时候从这一页之后接着翻
+      // 注意：轮询只负责「最新一页」，绝不能碰 boardCursor，
+      // 否则每次轮询都会把「往上翻」的游标重置回第一页，上滑永远翻到同一批帖子。
       const n0 = chanAddFeeds(feeds);
       if (n0) {
         added += n0;
@@ -1313,13 +1314,15 @@
 
   // 往上翻：一个板块一页一页往旧翻，翻完换下一个板块，全完了就是到头
   async function chanMore(log) {
-    if (chanEnd || chanLoading) return 0;
+    if (chanEnd || chanLoading || !liveOn) return 0;
     const say = typeof log === 'function' ? log : () => {};
     if (!cap.ok && !(await bootstrap(say))) return 0;
     chanLoading = true;
     let added = 0;
+    let stall = 0;
     try {
       for (let guard = 0; guard < 4; guard++) {
+        if (!liveOn) break;
         const b = CFG.boards[chanCur];
         if (!b) { chanEnd = true; break; }
         if (!chanStarted) { chanAttch = boardCursor[b.id] || ''; chanStarted = true; }
@@ -1341,14 +1344,18 @@
         if (json && json.retcode && json.retcode !== 0) { cap.ok = false; cap.url = ''; break; }
         const d = (json && json.data) || {};
         const feeds = d.vecFeed || [];
+        const before = added;
         if (feeds.length) added += chanAddFeeds(feeds);
         const next = d.feedAttchInfo || '';
-        if (!feeds.length || d.isFinish || !next) {
+        // 整页都是见过的（游标没前进，或服务器又给了第一页）→ 记一次空转
+        stall = added === before ? stall + 1 : 0;
+        if (!feeds.length || d.isFinish || !next || next === chanAttch || stall >= 2) {
           // 这个板块到头，换下一个
           boardCursor[b.id] = '';
           chanCur += 1;
           chanAttch = '';
           chanStarted = false;
+          stall = 0;
           if (chanCur >= CFG.boards.length) { chanEnd = true; break; }
           continue;
         }
@@ -2004,9 +2011,9 @@
     const paintChan = (anchor) => {
       const h0 = feed1.scrollHeight, t0 = feed1.scrollTop;
       feed1.textContent = '';
-      const top = el('div', 'top' + (chanEnd ? ' blank' : ' act'),
-        chanEnd ? '这里已经到头了' : '上滑加载更早的情报…');
-      if (!chanEnd) top.addEventListener('click', () => more());
+      const top = el('div', 'top' + (chanEnd || !liveOn ? ' blank' : ' act'),
+        chanEnd ? '这里已经到头了' : (liveOn ? '上滑加载更早的情报…' : '已暂停，点「开始」继续'));
+      if (!chanEnd && liveOn) top.addEventListener('click', () => more());
       feed1.appendChild(top);
       if (!chan.length) {
         feed1.appendChild(el('div', 'empty', '还没筛到有价值的帖子。\n新帖一到就自动出现在这里。'));
@@ -2021,17 +2028,18 @@
     };
 
     const more = async () => {
-      if (moreBusy || chanEnd) return;
+      if (moreBusy || chanEnd || !liveOn) return;
       moreBusy = true;
       const top = feed1.querySelector('.top');
       if (top) { top.textContent = '加载中…'; top.classList.remove('act'); }
       try { await chanMore(() => {}); } catch (e) {}
       moreBusy = false;
       paintChan(true);
-      if (!chanEnd && feed1.scrollHeight <= feed1.clientHeight + 8) setTimeout(() => more(), 80);
+      if (!chanEnd && liveOn && feed1.scrollHeight <= feed1.clientHeight + 8) setTimeout(() => more(), 80);
     };
 
     feed1.addEventListener('scroll', () => {
+      if (!liveOn) return;
       if (feed1.scrollTop < 60 && !chanEnd && !moreBusy) more();
     });
 
@@ -2087,6 +2095,7 @@
       e.stopPropagation();
       if (liveOn) { liveStop(); setSt(1, '已暂停'); }
       else { liveStart(); setSt(1, ''); }
+      paintChan(false);          // 顶部提示跟着变：暂停后不再提示「上滑加载」
     });
 
     // 收起 / 展开

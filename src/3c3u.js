@@ -2277,9 +2277,9 @@
     /* ---------------- 起跑 ---------------- */
     chanBoot();
     liveBoot();
+    if (p0.live !== false) liveStart();   // 先起跑再画：顶部提示要按 liveOn 决定显示「上滑加载」还是「已暂停」
     paintChan();
     paintChat();
-    if (p0.live !== false) liveStart();
     liveUiState();
     setSt(1, liveOn ? '' : '已暂停');
     setSt(2, '');

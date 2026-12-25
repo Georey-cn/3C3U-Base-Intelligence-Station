@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -30,9 +30,9 @@ CDN_HOSTS = [
 # 指针有很长缓存（实测新 tag 要几小时才认），所以只当兜底。
 LOADER_SOURCES = [
     "https://{user}.github.io/{repo}/dist/3c3u.user.js",
-    "https://raw.githubusercontent.com/{slug}/main/dist/3c3u.user.js",
     "https://fastly.jsdelivr.net/gh/{slug}@latest/dist/3c3u.user.js",
     "https://gcore.jsdelivr.net/gh/{slug}@latest/dist/3c3u.user.js",
+    "https://raw.githubusercontent.com/{slug}/main/dist/3c3u.user.js",
 ]
 # ===============================================================
 
@@ -101,9 +101,8 @@ def check(src):
 
 
 def build_loader():
-    """书签：只放取件指令。Pages / raw 直连仓库（push 完就是新的），
-    jsDelivr 的 @latest 兜底；谁返回的 @version 大就用谁，
-    因此既不会卡在旧版，也不会被 jsDelivr 的长缓存拖住。"""
+    """书签：只放取件指令。四个源并发取，每个 6 秒超时（raw.githubusercontent
+    在某些网络上是「不报错也不返回」，串行会被它卡死），取回 @version 最大的一份。"""
     user, repo = SLUG.split("/", 1)
     urls = ",".join("'" + h.format(slug=SLUG, user=user, repo=repo) + "'"
                     for h in LOADER_SOURCES)
@@ -112,18 +111,22 @@ def build_loader():
         "if(location.hostname!=='pd.qq.com'){alert('请先打开 QQ 频道页面 pd.qq.com，再点击该书签。');return}"
         "if(window.__i3c_on){alert('面板已经在页面上了；如果没看到，请刷新页面后再点一次。');return}"
         "window.__i3c_on=1;"
-        "var K='i3c_src_v2',U=[" + urls + "],c=localStorage.getItem(K),i=0,b=null,bv='';"
+        "var K='i3c_src_v2',U=[" + urls + "],c=localStorage.getItem(K);"
         "function ver(t){var m=/@version\\s+([0-9.]+)/.exec(t);return m?m[1]:'0'}"
         "function gt(p,q){p=p.split('.');q=q.split('.');"
         "for(var j=0;j<3;j++){var x=+p[j]||0,y=+q[j]||0;if(x!==y)return x>y}return false}"
         "function go(t){try{(0,eval)(t)}catch(e){window.__i3c_on=0;alert('3C3U 脚本执行失败：'+(e&&e.message||e))}}"
-        "function fin(){if(b){localStorage.setItem(K,b);if(!c){c=b;go(b)}}"
-        "else if(!c){window.__i3c_on=0;alert('脚本加载失败，请检查网络后重试。')}}"
-        "function nxt(){if(i>=U.length)return fin();"
-        "fetch(U[i++]+'?t='+Date.now(),{cache:'no-store'})"
-        ".then(function(r){if(!r.ok)throw 0;return r.text()})"
-        ".then(function(t){var v=ver(t);if(!b||gt(v,bv)){b=t;bv=v}nxt()}).catch(nxt)}"
-        "if(c){go(c);window.__i3c_on=0;nxt()}else{nxt()}"
+        "function get(u){return new Promise(function(res){"
+        "var a=new AbortController(),t=setTimeout(function(){a.abort();res('')},6000);"
+        "fetch(u,{cache:'no-store',signal:a.signal}).then(function(r){clearTimeout(t);"
+        "return r.ok?r.text():''}).then(function(x){clearTimeout(t);res(x||'')})"
+        ".catch(function(){clearTimeout(t);res('')})})}"
+        "if(c)go(c);"
+        "Promise.all(U.map(function(u){return get(u+'?t='+Date.now())})).then(function(rs){"
+        "var b='',bv='';rs.forEach(function(t){if(!t)return;var v=ver(t);"
+        "if(!b||gt(v,bv)){b=t;bv=v}});"
+        "if(!b){if(!c){window.__i3c_on=0;alert('脚本加载失败，请检查网络后重试。')}return}"
+        "localStorage.setItem(K,b);if(!c)go(b)})"
         "})()"
     )
     return js

@@ -2,7 +2,7 @@
 // @name         3C3U 基地情报站 · 实时筛情报
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.6.3
+// @version      0.6.4
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.6.3';
+  const VER = '0.6.4';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);

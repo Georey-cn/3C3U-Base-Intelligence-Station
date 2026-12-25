@@ -1,0 +1,16 @@
+# 私人数据 / 本地产物，不进仓库
+*.pdf
+data/
+edge-profile/
+*.db
+*.sqlite
+*.jsonl
+
+# 杂项
+__pycache__/
+*.pyc
+.venv/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,2321 @@
+// ==UserScript==
+// @name         3C3U 基地情报站 · 实时筛情报
+// @name:en      3C3U Base Intelligence Station
+// @namespace    io.github.georey-cn.3c3u
+// @version      0.6.0
+// @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
+// @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
+// @author       georey-cn
+// @match        https://pd.qq.com/g/Minecraft3c3u*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      qq.com
+// @connect      qpic.cn
+// @connect      gtimg.com
+// @connect      myqcloud.com
+// @connect      *
+// @run-at       document-start
+// @noframes
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  if (window.top !== window.self) return;
+
+  // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
+  const VER = '0.6.0';
+
+  // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
+  const DEBUG = /[?&]i3cdebug=1/.test(location.search);
+
+  /* ============================ 配置 ============================ */
+
+  const CFG = {
+    guild: '671949794047867454',
+    home: 'https://pd.qq.com/g/Minecraft3c3u',   // 频道首页，用来拼单帖链接
+    boards: [
+      { name: '日常讨论', id: '690665543' },
+      { name: '建造者', id: '716157573' },
+      { name: '教程科普', id: '690665729' }
+    ],
+    // 权重越高越像"坐标情报"；要加词只改这里，重新 build 就生效
+    keywords: {
+      坐标: 5, 基地: 4, 自取: 4,
+      存货: 3, 仓库: 3, 古城: 3, 附魔金: 3, 下界合金: 3, 刷怪笼: 3, 曝光: 3,
+      物资: 2, 钻石: 2, 合金: 2, 要塞: 2, 沉船: 2, 废墟: 2, 末地城: 2, 哨塔: 2,
+      空岛: 2, 海底神殿: 2, 林地府邸: 2, 废弃矿井: 2, 刷铁机: 2, 刷金: 2, 刷沙: 2,
+      农场: 2, 交易站: 2, 村民: 2, 挖到: 2, 掏到: 2, 发现: 2, 史莱姆: 2,
+      箱子: 2, 战利品: 2,
+      凋零: 1, 末地: 1, 地狱: 1, 基岩: 1
+    },
+    negative: ['多少钱', '怎么', '为什么', '求助', '吗', '?', '？', '嘻嘻', 'hhh', '无人', '死了吗', '打卡', '在吗', '有人'],
+    drop: ['收一个', '收个', '求购', '出个', '出一盒'],
+    threshold: 5,      // 候选分数线（帖子）
+    chatThreshold: 4,  // 聊天更短更口语，线放低一点（"古城"这种单词 3 分不放过）
+    maxPosts: 20,      // 一个包里最多几条
+    maxImgs: 4,        // 每条最多带几张图
+    maxPages: 80,      // 每个板块最多翻几页，防死循环
+    video: {
+      frames: 3,       // 每条视频抽几帧
+      maxMB: 20,       // 单条视频下载上限，超了只留链接
+      maxH: 460        // 抽出来的帧最长边（PDF 里够看就行）
+    },
+    live: {
+      pollSec: 90      // 频道新帖多久查一次（没有推送接口，只能轮询最新一页）
+    }
+  };
+
+  // 偏好存储：油猴走 GM_*，书签走 localStorage，都存 JSON 字符串
+  const STORE = {
+    get(k, d) {
+      try {
+        const v = (typeof GM_getValue === 'function') ? GM_getValue(k, '') : localStorage.getItem(k);
+        return v ? JSON.parse(v) : d;
+      } catch (e) { return d; }
+    },
+    set(k, v) {
+      try {
+        const s = JSON.stringify(v);
+        if (typeof GM_setValue === 'function') GM_setValue(k, s);
+        else localStorage.setItem(k, s);
+      } catch (e) {}
+    }
+  };
+
+  const PREF_KEY = 'i3c_pref_v1';
+  const pref = () => STORE.get(PREF_KEY, {});
+  const setPref = (patch) => STORE.set(PREF_KEY, Object.assign(pref(), patch));
+
+  // 视频抽帧只有油猴版能保证：GM 取字节绕开跨域，blob 同源不污染 canvas
+  const HAS_GM = typeof GM_xmlhttpRequest === 'function';
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /* ====================== 抓接口用的鉴权头 ====================== */
+  // 接口要求 x-oidb 头，它是页面 JS 现算的，自己没有算法。
+  // 所以做法是：劫持页面自己的 fetch / XHR，把它发出的那次请求整包记下来。
+
+  const cap = { url: '', headers: {}, ok: false };
+
+  function recordReq(url, headers) {
+    if (cap.ok || !url || url.indexOf('GetChannelTimelineFeeds') < 0) return;
+    cap.url = url;
+    cap.headers = headers || {};
+    cap.ok = true;
+  }
+
+  function headerObject(h) {
+    const out = {};
+    try {
+      if (!h) return out;
+      if (typeof h.forEach === 'function') h.forEach((v, k) => { out[String(k).toLowerCase()] = v; });
+      else Object.keys(h).forEach((k) => { out[String(k).toLowerCase()] = h[k]; });
+    } catch (e) {}
+    return out;
+  }
+
+  // fetch 钩子
+  const origFetch = window.fetch;
+  if (typeof origFetch === 'function') {
+    window.fetch = function (input, init) {
+      try {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (!cap.ok && url.indexOf('GetChannelTimelineFeeds') >= 0) {
+          const hs = (init && init.headers) || (input && input.headers);
+          recordReq(url, headerObject(hs));
+        }
+      } catch (e) {}
+      return origFetch.apply(this, arguments);
+    };
+  }
+
+  // XHR 钩子（页面若走 axios 之类也兜住）
+  try {
+    const X = window.XMLHttpRequest;
+    if (X && X.prototype) {
+      const open = X.prototype.open;
+      const setH = X.prototype.setRequestHeader;
+      const send = X.prototype.send;
+      X.prototype.open = function (m, u) {
+        this.__i3cUrl = u;
+        this.__i3cH = {};
+        return open.apply(this, arguments);
+      };
+      X.prototype.setRequestHeader = function (k, v) {
+        try { if (this.__i3cH) this.__i3cH[String(k).toLowerCase()] = v; } catch (e) {}
+        return setH.apply(this, arguments);
+      };
+      X.prototype.send = function () {
+        try { recordReq(this.__i3cUrl, this.__i3cH); } catch (e) {}
+        return send.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+
+  // 没有任何请求时，往下滚一小步把它逼出来（滚完把页面和内层列表都放回原位）
+  function scrollers() {
+    const out = [];
+    try {
+      document.querySelectorAll('div,main,section').forEach((e) => {
+        try {
+          const st = getComputedStyle(e);
+          if ((st.overflowY === 'auto' || st.overflowY === 'scroll') &&
+              e.scrollHeight > e.clientHeight + 100) out.push(e);
+        } catch (err) {}
+      });
+    } catch (e) {}
+    return out;
+  }
+
+  // "全部"这一栏不会发翻页接口，只有具体板块才会。
+  // 所以在"全部"页面点书签时，先替用户点到板块 tab，接口就出来了（SPA 内切，不刷新页面）
+  function openBoard(skip) {
+    const cands = [];
+    CFG.boards.forEach((b) => {
+      document.querySelectorAll('span,a,div,li,button').forEach((n) => {
+        if (n.children.length) return;
+        if ((n.textContent || '').trim() !== b.name) return;
+        if (!n.offsetParent) return;              // 不可见的先不算
+        cands.push(n);
+      });
+    });
+    for (const n of cands) {
+      const name = n.textContent.trim();
+      if (skip.indexOf(name) >= 0) continue;
+      try { n.click(); return name; } catch (e) {}
+    }
+    return '';
+  }
+
+  async function bootstrap(log) {
+    if (cap.ok) return true;
+    const savedWin = window.scrollY;
+    const saved = scrollers().map((e) => [e, e.scrollTop]);
+    const tried = [];
+
+    // 最多三轮：切板块 → 滚几下。切板块是异步渲染，一轮容易赶不上
+    for (let round = 0; round < 3 && !cap.ok; round++) {
+      if (!/[?&]subc=/.test(location.search)) {
+        const b = openBoard(tried);
+        if (b) { tried.push(b); log('切到「' + b + '」板块…'); await sleep(1300); }
+      }
+      for (let i = 0; i < 4 && !cap.ok; i++) {
+        try {
+          window.scrollBy(0, 700);
+          scrollers().forEach((e) => {
+            try { e.scrollTop = Math.min(e.scrollTop + 700, e.scrollHeight); } catch (err) {}
+          });
+        } catch (e) {}
+        await sleep(700);
+      }
+    }
+    // 复位：先列表，再页面
+    saved.forEach(([e, top]) => { try { e.scrollTop = top; } catch (err) {} });
+    try { window.scrollTo(0, savedWin); } catch (e) {}
+    return cap.ok;
+  }
+
+  const HEADER_WHITELIST = ['content-type', 'accept', 'accept-language', 'x-oidb', 'x-qq-client-appid', 'traceparent'];
+
+  function apiHeaders() {
+    const h = { 'content-type': 'application/json' };
+    HEADER_WHITELIST.forEach((k) => {
+      if (cap.headers[k]) h[k] = cap.headers[k];
+    });
+    return h;
+  }
+
+  /* ============================ 打分 ============================ */
+
+  const NUM_RX = /-?\d{1,7}(?:\.\d{1,4})?/g;
+  const GAP_RX = /^[\s，,、;；:：/]+$/;              // 空格 / 逗号 / 冒号 这类分隔
+  const LABEL_RX = /^\s*[xzXZ]\s*[=＝]?\s*$/;         // x= -88 z= 1200 这种带标签的写法
+  const sep = (s) => GAP_RX.test(s) || LABEL_RX.test(s);
+  const numStr = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
+  // 日期/时刻/版本号别当成坐标：2026/12/25、12-25 17:03、1.20.4 都不该命中
+  const looksDate = (a, b) => {
+    const y = (v) => Number.isInteger(v) && Math.abs(v) >= 1900 && Math.abs(v) <= 2100;
+    const small = (v) => Number.isInteger(v) && Math.abs(v) <= 31;
+    return (y(a) && small(b)) || (y(b) && small(a)) || (small(a) && small(b));
+  };
+
+  function findCoords(text) {
+    const toks = [];
+    let m;
+    NUM_RX.lastIndex = 0;
+    while ((m = NUM_RX.exec(text))) {
+      const v = parseFloat(m[0]);
+      if (isFinite(v)) toks.push({ v, i: m.index, n: m[0].length });
+    }
+    const out = [];
+    const push = (a, b) => {
+      if (Math.abs(a) > 30000000 || Math.abs(b) > 30000000) return;
+      if (looksDate(a, b)) return;
+      out.push([a, b]);
+    };
+    for (let k = 0; k < toks.length - 1; k++) {
+      const a = toks[k], b = toks[k + 1];
+      if (!sep(text.slice(a.i + a.n, b.i))) continue;
+      if (k + 2 < toks.length) {                       // x y z：取 x 和 z
+        const c = toks[k + 2];
+        if (sep(text.slice(b.i + b.n, c.i))) {
+          push(a.v, c.v);
+          k += 2;
+          continue;
+        }
+      }
+      push(a.v, b.v);
+    }
+    return out;
+  }
+
+  function scoreText(text) {
+    if (!text) return -99;
+    for (const w of CFG.drop) if (text.indexOf(w) >= 0) return -99;
+    let s = 0;
+    for (const w in CFG.keywords) if (text.indexOf(w) >= 0) s += CFG.keywords[w];
+    if (findCoords(text).length) s += 6;
+    for (const w of CFG.negative) if (text.indexOf(w) >= 0) s -= 2;
+    if (text.replace(/\s/g, '').length < 6) s -= 3;
+    return s;
+  }
+
+  /* ======================= 帖子字段整理 ======================= */
+
+  function feedText(f) {
+    const raw = [];
+    ['title', 'contents'].forEach((box) => {
+      const cs = (f[box] || {}).contents || [];
+      cs.forEach((c) => {
+        const t = (c.text_content || {}).text;
+        if (t && t.trim()) raw.push(t.trim());
+      });
+    });
+    const norm = raw.map((x) => x.replace(/\s+/g, ''));
+    const keep = [];
+    const seen = new Set();
+    for (let i = 0; i < raw.length; i++) {
+      let isSub = false;
+      for (let j = 0; j < norm.length; j++) {
+        if (i !== j && norm[j] && norm[i] !== norm[j] && norm[j].indexOf(norm[i]) >= 0) { isSub = true; break; }
+      }
+      if (isSub || seen.has(norm[i])) continue;
+      seen.add(norm[i]);
+      keep.push(raw[i]);
+    }
+    return keep.join(' ').trim();
+  }
+
+  // 一张图可能有多个变体（picUrl + vecImageUrl[]），大小不同、有的能跨域取有的不能。
+  // 返回"候选列表"，取的时候按大小挑，别只认一个。
+  function feedImgCands(f) {
+    const out = [];
+    (f.images || []).forEach((im) => {
+      const c = [];
+      if (im.picUrl) c.push(im.picUrl);
+      (im.vecImageUrl || []).forEach((v) => {
+        if (v && v.url && c.indexOf(v.url) < 0) c.push(v.url);
+      });
+      if (c.length) out.push(c);
+    });
+    return out;
+  }
+
+  function feedVids(f) {
+    const out = [];
+    (f.videos || []).forEach((v) => {
+      const u = v.playUrl || v.url || v.videoUrl || '';
+      if (u) out.push(u);
+    });
+    return out;
+  }
+
+  /* ========================= 抓列表 ========================= */
+
+  async function grabBoard(board, fromTs, log) {
+    const rows = [];
+    let attch = '';
+    const url0 = cap.url;
+
+    for (let page = 0; page < CFG.maxPages; page++) {
+      const body = {
+        count: 10,
+        from: 7,
+        channelSign: { guild_id: CFG.guild, channel_id: board.id },
+        feedAttchInfo: attch,
+        sortOption: 1,
+        need_top_info: false,
+        render_sticker: true
+      };
+      const url = url0.replace(/(_t=)\d+/, '$1' + Date.now());
+      let json = null;
+      try {
+        const r = await fetch(url, {
+          method: 'POST',
+          credentials: 'include',
+          headers: apiHeaders(),
+          body: JSON.stringify(body)
+        });
+        json = await r.json();
+      } catch (e) {
+        log(board.name + ' 第' + (page + 1) + '页失败：' + e.message);
+        break;
+      }
+      const d = (json && json.data) || {};
+      if (json && json.retcode && json.retcode !== 0) {
+        log(board.name + ' 接口拒绝：' + (json.message || json.retcode));
+        break;
+      }
+      const feeds = d.vecFeed || [];
+      if (!feeds.length) break;
+
+      let oldest = Infinity;
+      feeds.forEach((f) => {
+        const ts = +(f.createTime || 0);
+        if (!ts) return;
+        oldest = Math.min(oldest, ts);
+        const text = feedText(f);
+        rows.push({
+          id: f.id || String(ts),
+          board: board.name,
+          ts,
+          date: new Date(ts * 1000),
+          author: (f.poster || {}).nick || '匿名',
+          text,
+          score: scoreText(text),
+          coords: findCoords(text),
+          images: feedImgCands(f),
+          videos: feedVids(f),
+          url: CFG.home + '/post/' + (f.id || '')
+        });
+      });
+
+      log(board.name + ' 第' + (page + 1) + ' 页：' + feeds.length + ' 条' +
+        ' · 最早 ' + (isFinite(oldest) ? fmt(new Date(oldest * 1000)) : '未知') +
+        ' · 下一页' + ((d.feedAttchInfo || '') ? '有' : '无') +
+        (d.isFinish ? ' · 已到底' : ''));
+      if (oldest * 1000 < fromTs) break;
+      if (d.isFinish) break;
+      attch = d.feedAttchInfo || '';
+      if (!attch) break;
+      await sleep(180);
+    }
+    return rows;
+  }
+
+  async function grabAll(fromTs, log) {
+    const seen = new Set();
+    const all = [];
+    for (const b of CFG.boards) {
+      const rows = await grabBoard(b, fromTs, log);
+      rows.forEach((r) => {
+        if (seen.has(r.id)) return;
+        seen.add(r.id);
+        all.push(r);
+      });
+    }
+    return all.sort((a, b) => a.ts - b.ts);
+  }
+
+  /* ========================== 图片处理 ========================== */
+
+  function gmGet(url, timeout) {
+    const ms = timeout || 15000;
+    const run = new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest === 'function') {
+        GM_xmlhttpRequest({
+          method: 'GET', url, responseType: 'blob', timeout: ms,
+          onload: (r) => (r.status >= 200 && r.status < 300 ? resolve(r.response) : reject(new Error('HTTP ' + r.status))),
+          onerror: () => reject(new Error('网络错误')),
+          ontimeout: () => reject(new Error('超时'))
+        });
+      } else {
+        fetch(url).then((r) => (r.ok ? r.blob() : Promise.reject(new Error('HTTP ' + r.status)))).then(resolve, reject);
+      }
+    });
+    // 兜底：万一管理器没回 ontimeout，也不能把整轮卡死
+    return Promise.race([run, sleep(ms + 4000).then(() => { throw new Error('超时'); })]);
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = () => reject(new Error('读取失败'));
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  function loadImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('图片解码失败'));
+      img.src = src;
+    });
+  }
+
+  // 从候选变体里挑一张：取到多张时比字节数，优先大的（截图的缩略图只有几 KB，不够看）
+  async function shrink(cands) {
+    const list = typeof cands === 'string' ? [cands] : (cands || []);
+    let pick = null;
+    for (const u of list.slice(0, 3)) {
+      let blob = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try { blob = await gmGet(u); break; } catch (e) { await sleep(260); }
+      }
+      if (!blob || blob.size < 3000) continue;
+      if (!pick || blob.size > pick.size) pick = blob;
+      if (blob.size >= 40000) break;  // 够大就不用再试别的变体
+    }
+    if (!pick) throw new Error('取不到图');
+
+    const dataUrl = await blobToDataUrl(pick);
+    const img = await loadImage(dataUrl);
+    const w0 = img.naturalWidth || img.width;
+    const h0 = img.naturalHeight || img.height;
+    if (!w0 || !h0) throw new Error('尺寸异常');
+    const k = Math.min(1, 1100 / w0);
+    const w = Math.max(1, Math.round(w0 * k));
+    const h = Math.max(1, Math.round(h0 * k));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return { dataUrl: c.toDataURL('image/jpeg', 0.82), w, h, el: img };
+  }
+
+  // 视频抽帧：整段拉成 blob（同源、不污染 canvas）→ seek 到 10%/50%/90% → 画到 canvas
+  function seekTo(v, t) {
+    return new Promise((resolve) => {
+      let done = false;
+      const fin = () => { if (!done) { done = true; v.removeEventListener('seeked', fin); resolve(); } };
+      v.addEventListener('seeked', fin);
+      try { v.currentTime = t; } catch (e) { fin(); }
+      setTimeout(fin, 3000);
+    });
+  }
+
+  async function grabFrames(url) {
+    if (!HAS_GM) throw new Error('书签版不支持抽帧');
+    const blob = await gmGet(url, 90000);
+    if (blob.size > CFG.video.maxMB * 1048576) {
+      throw new Error('视频 ' + (blob.size / 1048576).toFixed(1) + ' MB，超过 ' + CFG.video.maxMB + ' MB 上限');
+    }
+    const objUrl = URL.createObjectURL(blob);
+    const v = document.createElement('video');
+    v.muted = true;
+    v.preload = 'auto';
+    v.src = objUrl;
+    try {
+      await new Promise((res, rej) => {
+        v.onloadeddata = res;
+        v.onerror = () => rej(new Error('视频解码失败'));
+        setTimeout(() => rej(new Error('视频加载超时')), 20000);
+      });
+      const dur = v.duration;
+      if (!isFinite(dur) || dur <= 0) throw new Error('时长异常');
+      const out = [];
+      for (let i = 0; i < CFG.video.frames; i++) {
+        const at = dur * (0.1 + 0.8 * (i / Math.max(1, CFG.video.frames - 1)));
+        await seekTo(v, Math.min(at, Math.max(0, dur - 0.06)));
+        const vw = v.videoWidth || 1, vh = v.videoHeight || 1;
+        const k = Math.min(1, CFG.video.maxH / vh);
+        const w = Math.max(1, Math.round(vw * k));
+        const h = Math.max(1, Math.round(vh * k));
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        c.getContext('2d').drawImage(v, 0, 0, w, h);
+        out.push({ dataUrl: c.toDataURL('image/jpeg', 0.8), w, h, at });
+      }
+      return out;
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  }
+
+  /* ========================= 排版引擎 ========================= */
+
+  const PAGE = { W: 1240, H: 1754, M: 80, BOTTOM: 1660 };
+
+  const FONT = '"Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",sans-serif';
+
+  class Doc {
+    constructor() {
+      this.pages = [];
+      this.no = 0;
+      this.newPage();
+    }
+    newPage() {
+      const c = document.createElement('canvas');
+      c.width = PAGE.W; c.height = PAGE.H;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, PAGE.W, PAGE.H);
+      ctx.textBaseline = 'top';
+      this.no += 1;
+      this.pages.push({ c, ctx, y: PAGE.M });
+      return this.pages[this.pages.length - 1];
+    }
+    get cur() { return this.pages[this.pages.length - 1]; }
+    ensure(h) {
+      if (this.cur.y + h > PAGE.BOTTOM) this.newPage();
+    }
+    wrap(text, maxW, font) {
+      const ctx = this.cur.ctx;
+      ctx.font = font;
+      const lines = [];
+      String(text).split('\n').forEach((para) => {
+        let line = '';
+        for (const ch of para) {
+          if (ctx.measureText(line + ch).width > maxW && line) {
+            lines.push(line);
+            line = ch;
+          } else {
+            line += ch;
+          }
+        }
+        lines.push(line);
+      });
+      return lines;
+    }
+    text(text, o) {
+      o = o || {};
+      const size = o.size || 26;
+      const bold = o.bold ? 'bold ' : '';
+      const font = bold + size + 'px ' + FONT;
+      const lh = o.lh || Math.round(size * 1.55);
+      const maxW = (o.maxW || (PAGE.W - PAGE.M * 2));
+      const ctx = this.cur.ctx;
+      const lines = this.wrap(text, maxW, font);
+      lines.forEach((ln) => {
+        this.ensure(lh);
+        const c = this.cur.ctx;
+        c.font = font;
+        c.fillStyle = o.color || '#111111';
+        c.fillText(ln, PAGE.M + (o.indent || 0), this.cur.y);
+        this.cur.y += lh;
+      });
+      return this;
+    }
+    gap(h) { this.cur.y += (h == null ? 16 : h); return this; }
+    hr() {
+      this.ensure(24);
+      const c = this.cur.ctx;
+      c.strokeStyle = '#d8d8d8';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(PAGE.M, this.cur.y + 10);
+      c.lineTo(PAGE.W - PAGE.M, this.cur.y + 10);
+      c.stroke();
+      this.cur.y += 30;
+      return this;
+    }
+    async image(img, o) {
+      o = o || {};
+      const maxW = o.maxW || (PAGE.W - PAGE.M * 2);
+      const maxH = o.maxH || 620;
+      let k = Math.min(1, maxW / img.w, maxH / img.h);
+      const w = Math.max(1, Math.round(img.w * k));
+      const h = Math.max(1, Math.round(img.h * k));
+      this.ensure(h + 16);
+      const el = img.el || await loadImage(img.dataUrl);   // shrink 已经解码过一次，能复用就不再解
+      const c = this.cur.ctx;
+      c.drawImage(el, PAGE.M + (o.indent || 0), this.cur.y, w, h);
+      c.strokeStyle = '#e2e2e2';
+      c.lineWidth = 2;
+      c.strokeRect(PAGE.M + (o.indent || 0), this.cur.y, w, h);
+      this.cur.y += h + 16;
+      return this;
+    }
+    finish(footer) {
+      const n = this.pages.length;
+      this.pages.forEach((p, i) => {
+        const c = p.ctx;
+        c.font = '20px ' + FONT;
+        c.fillStyle = '#999999';
+        c.textAlign = 'center';
+        c.fillText(footer + '   ' + (i + 1) + ' / ' + n, PAGE.W / 2, PAGE.H - 56);
+        c.textAlign = 'left';
+      });
+      return this;
+    }
+  }
+
+  /* ========================== PDF 生成 ========================== */
+
+  function jpegBytes(dataUrl) {
+    const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    const bin = atob(b64);
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
+
+  function buildPdf(imgs) {
+    // imgs: [{ u8, w, h }]  每页一张整页 JPEG
+    const enc = new TextEncoder();
+    const parts = [];
+    let total = 0;
+    const put = (x) => {
+      const b = typeof x === 'string' ? enc.encode(x) : x;
+      parts.push(b);
+      total += b.length;
+      return total;
+    };
+    const offs = {};
+    const obj = (num, body) => {
+      offs[num] = total;
+      put(num + ' 0 obj\n');
+      put(body);
+      put('\nendobj\n');
+    };
+
+    const PW = 595.28, PH = 841.89;
+    const n = imgs.length;
+    const kids = [];
+    for (let i = 0; i < n; i++) kids.push((3 + i * 3) + ' 0 R');
+
+    put('%PDF-1.4\n');
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2, '<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + n + ' >>');
+
+    for (let i = 0; i < n; i++) {
+      const pNum = 3 + i * 3, cNum = 4 + i * 3, iNum = 5 + i * 3;
+      obj(pNum, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PW + ' ' + PH +
+        '] /Resources << /XObject << /Im0 ' + iNum + ' 0 R >> >> /Contents ' + cNum + ' 0 R >>');
+
+      const stream = 'q\n' + PW + ' 0 0 ' + PH + ' 0 0 cm\n/Im0 Do\nQ\n';
+      const sBytes = enc.encode(stream);
+      offs[cNum] = total;
+      put(cNum + ' 0 obj\n');
+      put('<< /Length ' + sBytes.length + ' >>\nstream\n');
+      put(sBytes);
+      put('endstream\nendobj\n');
+
+      const im = imgs[i];
+      offs[iNum] = total;
+      put(iNum + ' 0 obj\n');
+      put('<< /Type /XObject /Subtype /Image /Width ' + im.w + ' /Height ' + im.h +
+        ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + im.u8.length + ' >>\nstream\n');
+      put(im.u8);
+      put('\nendstream\nendobj\n');
+    }
+
+    const maxObj = 2 + n * 3;
+    const xrefPos = total;
+    put('xref\n0 ' + (maxObj + 1) + '\n');
+    put('0000000000 65535 f \n');
+    for (let k = 1; k <= maxObj; k++) {
+      put(String(offs[k] || 0).padStart(10, '0') + ' 00000 n \n');
+    }
+    put('trailer\n<< /Size ' + (maxObj + 1) + ' /Root 1 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF\n');
+
+    return new Blob(parts, { type: 'application/pdf' });
+  }
+
+  /* ================== 源二：3c3u.info 服务器聊天（边看边记） ==================
+     这个站只有一个 SSE 实时流 /api/events，没有历史接口。
+     连上时服务器回放最近 100 条，之后推增量。
+     所以做法是：面板开着时后台挂着流，把聊天写进本地库，慢慢攒。
+     流里 type===3 才是玩家发言，type===0 是"谁死了/谁拿了成就"的系统播报，直接丢。 */
+
+  const CHAT_KEY = 'i3c_chat_v1';
+  const CHAT_MAX = 8000;          // 本地库上限，超了丢最旧的（约 1MB）
+  let es = null;
+  let chatDirty = false;
+  let chatPending = [];
+  let flushTimer = null;
+
+  // 去掉 Minecraft 颜色码：§#RRGGBB 和 §a 这种
+  function cleanMCText(s) {
+    return String(s || '')
+      .replace(/§#[0-9a-fA-F]{6}/g, '')
+      .replace(/§[0-9a-fk-or]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function chatStore() {
+    const db = STORE.get(CHAT_KEY, null);
+    return db && db.rows ? db : { lastId: 0, rows: [] };
+  }
+
+  // 攒一批再写，避免每条消息都碰一次存储
+  function chatFlush() {
+    if (!chatDirty) return;
+    const db = chatStore();
+    if (chatPending.length) {
+      chatPending.forEach((r) => { if (r[0] > db.lastId) db.lastId = r[0]; });
+      db.rows = db.rows.concat(chatPending);
+      chatPending = [];
+    }
+    if (db.rows.length > CHAT_MAX) db.rows = db.rows.slice(db.rows.length - CHAT_MAX);
+    STORE.set(CHAT_KEY, db);
+    chatDirty = false;
+  }
+
+  const seenMsg = new Set();   // 流上自己再去一层重（不入库时也要认得出重复）
+
+  // 返回这一批里"新出现的聊天"：入库 + 实时提示都用这份
+  function chatPush(items) {
+    const db = chatStore();
+    let lastId = db.lastId;
+    chatPending.forEach((r) => { if (r[0] > lastId) lastId = r[0]; });
+    const out = [];
+    items.forEach((m) => {
+      if (!m || m.type !== 3 || !m.name || !m.data) return;   // 只要玩家聊天
+      const id = +m.id || 0;
+      if (!id || seenMsg.has(id)) return;                      // 重连/多标签去重
+      seenMsg.add(id);
+      if (seenMsg.size > 6000) { seenMsg.clear(); seenMsg.add(id); }
+      if (id <= lastId) return;
+      const text = cleanMCText(m.data);
+      if (!text) return;
+      const row = [id, +m.time || 0, String(m.name), text];
+      out.push(row);
+      chatPending.push(row);
+      chatDirty = true;
+    });
+    return out;
+  }
+
+  let esTick = null;
+  let esRetry = null;
+
+  function chatStart(onTick) {
+    if (onTick) esTick = onTick;
+    if (es) return;
+    try {
+      es = new EventSource('https://3c3u.info/api/events');
+    } catch (e) { es = null; return; }
+    es.onmessage = (ev) => {
+      let d = null;
+      try { d = JSON.parse(ev.data); } catch (e) { return; }
+      if (!d) return;
+      const rows = chatPush(Array.isArray(d) ? d : [d]);
+      if (!rows.length) return;
+      if (liveOn) liveFromChat(rows);        // 实时筛：命中就进面板
+      if (esTick) esTick(rows.length);
+    };
+    es.onerror = () => {                       // 一般断线浏览器自己会重连
+      if (es && es.readyState === 2) {         // 彻底关了：30 秒后自己再来
+        try { es.close(); } catch (e) {}
+        es = null;
+        if (!esRetry) {
+          esRetry = setTimeout(() => {
+            esRetry = null;
+            if (liveOn) chatStart();
+          }, 30000);
+        }
+      }
+    };
+    if (!flushTimer) flushTimer = setInterval(chatFlush, 25000);
+  }
+
+  function chatStop() {
+    if (es) { try { es.close(); } catch (e) {} es = null; }
+    if (esRetry) { clearTimeout(esRetry); esRetry = null; }
+    if (flushTimer) { clearInterval(flushTimer); flushTimer = null; }
+    chatFlush();
+  }
+
+  // 取区间内的聊天段：命中关键词的那条 + 前后各 3 条上下文 + 同玩家更早的发言
+  function chatSegments(fromTs, toTs, log) {
+    const db = chatStore();
+    const list = db.rows.filter((r) => {
+      const ms = r[1] * 1000;
+      return ms >= fromTs && (toTs == null || ms <= toTs);
+    });
+    if (!list.length) return { total: 0, segs: [] };
+    const rows = list.map((r, i) => ({
+      i, id: r[0], ts: r[1], name: r[2], text: r[3], score: scoreText(r[3])
+    }));
+    const used = {};
+    const segs = [];
+    // 先处理分高的：高分段会把旁边弱命中吃进上下文，避免同一段对话重复占两页
+    const hits = rows.filter((h) => h.score >= CFG.chatThreshold)
+      .sort((a, b) => b.score - a.score || a.i - b.i);
+    for (const h of hits) {
+      if (used[h.i]) continue;
+      if (segs.length >= 12) break;
+      // 上下文只取同一段对话：隔了 10 分钟以上的就不算上下文了
+      const ctx = [];
+      const GAP = 600;
+      let k = h.i;
+      used[k] = 1;
+      ctx.push(rows[k]);
+      for (let n = 1; n <= 3; n++) {                 // 往前
+        const p = h.i - n;
+        if (p < 0 || used[p] || rows[p + 1].ts - rows[p].ts > GAP) break;
+        used[p] = 1;
+        ctx.unshift(rows[p]);
+      }
+      for (let n = 1; n <= 3; n++) {                 // 往后
+        const q = h.i + n;
+        if (q >= rows.length || used[q] || rows[q].ts - rows[q - 1].ts > GAP) break;
+        used[q] = 1;
+        ctx.push(rows[q]);
+      }
+      const hist = rows.filter((x) => x.name === h.name && x.i < h.i - 3).slice(-10);
+      segs.push({ hit: h, ctx, hist, coords: findCoords(h.text) });
+    }
+    segs.sort((a, b) => a.hit.ts - b.hit.ts);     // 成稿还是按对话时间排
+    if (log) log('聊天库 ' + list.length + ' 条 → 命中 ' + segs.length + ' 段');
+    return { total: list.length, segs };
+  }
+
+  /* ====================== 实时情报流（主功能） ======================
+     开着页面就在盯：频道新帖轮询、服务器聊天走 SSE，命中就丢进面板。
+     看是人的事 —— PDF 只是把这个列表打包出去，属于附加动作。 */
+
+  const LIVE_KEY = 'i3c_live_v1';
+  const LIVE_MAX = 60;
+
+  const live = [];                 // 聊天命中：{key,src:'chat',ts,name,text,score,coords}
+  let liveOn = false;
+  let liveTimer = null;
+  let liveUiChat = null;           // 有新聊天命中时通知面板
+  let liveUnread = 0;
+
+  function liveBoot() {
+    const d = STORE.get(LIVE_KEY, null);
+    if (Array.isArray(d)) {
+      d.forEach((x) => { if (x && x.key && x.src === 'chat') live.push(x); });
+      if (live.length > LIVE_MAX) live.splice(0, live.length - LIVE_MAX);
+    }
+  }
+
+  function liveSave() {
+    try { STORE.set(LIVE_KEY, live.slice(-LIVE_MAX)); } catch (e) {}
+  }
+
+  function livePush(item) {
+    if (live.some((x) => x.key === item.key)) return false;
+    live.push(item);
+    if (live.length > LIVE_MAX) live.splice(0, live.length - LIVE_MAX);
+    liveSave();
+    if (liveUiChat) liveUiChat(item);
+    return true;
+  }
+
+  // 带坐标、或者过线的才算情报；其余当闲聊丢掉
+  function liveJudge(text, isChat) {
+    const coords = findCoords(text);
+    const score = scoreText(text);
+    const line = isChat ? CFG.chatThreshold : CFG.threshold;
+    if (!coords.length && score < line) return null;
+    return { coords, score };
+  }
+
+  function liveFromChat(rows) {
+    rows.forEach((r) => {
+      const judge = liveJudge(r[3], true);
+      if (!judge) return;
+      livePush({
+        key: 'c' + r[0], src: 'chat', ts: r[1] * 1000, name: r[2],
+        text: r[3], score: judge.score, coords: judge.coords, url: ''
+      });
+    });
+  }
+
+  // 频道没有推送接口，只能隔一会儿拉一次最新一页，比对见过的 id
+  async function pollBoards() {
+    if (!cap.ok) {
+      const ok = await bootstrap(() => {});
+      if (!ok) return 0;
+    }
+    let added = 0;
+    for (const b of CFG.boards) {
+      const url = cap.url.replace(/(_t=)\d+/, '$1' + Date.now());
+      const body = {
+        count: 10,
+        from: 7,
+        channelSign: { guild_id: CFG.guild, channel_id: b.id },
+        feedAttchInfo: '',
+        sortOption: 1,
+        need_top_info: false,
+        render_sticker: true
+      };
+      let json = null;
+      try {
+        const r = await fetch(url, {
+          method: 'POST', credentials: 'include',
+          headers: apiHeaders(), body: JSON.stringify(body)
+        });
+        json = await r.json();
+      } catch (e) { continue; }
+      if (json && json.retcode && json.retcode !== 0) {   // 钥匙过期：下轮重新拿
+        cap.ok = false; cap.url = '';
+        return added;
+      }
+      const d = (json && json.data) || {};
+      const feeds = d.vecFeed || [];
+      boardCursor[b.id] = d.feedAttchInfo || '';   // 往上翻的时候从这一页之后接着翻
+      const n0 = chanAddFeeds(feeds);
+      if (n0) {
+        added += n0;
+        if (chanUi) chanUi(n0);
+      }
+      await sleep(120);
+    }
+    return added;
+  }
+
+  // 监听开着就挂流，暂停就一起停
+  function syncStream() {
+    if (liveOn) chatStart(); else chatStop();
+  }
+
+  async function liveKick() {
+    const n = await pollBoards();
+    if (liveUiState) liveUiState(n);
+  }
+
+  function liveStart() {
+    if (liveOn) return;
+    liveOn = true;
+    setPref({ live: true });
+    syncStream();
+    // 等页面自己先把首屏请求发出来（多半就能捡到钥匙），6 秒后再补一次
+    setTimeout(() => { if (liveOn) liveKick(); }, 6000);
+    if (liveTimer) clearInterval(liveTimer);
+    liveTimer = setInterval(() => { if (liveOn) liveKick(); }, (CFG.live.pollSec || 90) * 1000);
+    if (liveUiState) liveUiState(0);
+  }
+
+  function liveStop() {
+    liveOn = false;
+    setPref({ live: false });
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+    syncStream();
+    if (liveUiState) liveUiState(0);
+  }
+
+  let liveUiState = null;
+
+  /* ========================== 主流程 ========================== */
+
+  const pad2 = (x) => String(x).padStart(2, '0');
+  const dayStr = (ts) => {
+    const d = new Date(ts);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  };
+  function todayStr(offsetDays) {
+    const d = new Date();
+    d.setDate(d.getDate() + (offsetDays || 0));
+    return dayStr(d.getTime());
+  }
+  const dayStart = (s) => {
+    const d = new Date(String(s) + 'T00:00:00');
+    return isNaN(d.getTime()) ? null : d.getTime();
+  };
+  const dayEnd = (s) => {
+    const d = new Date(String(s) + 'T23:59:59');
+    return isNaN(d.getTime()) ? null : d.getTime();
+  };
+
+  // 时间区间：to 为 null 表示"截至现在"。
+  // 只勾了聊天的话不需要时间，调用方直接给 {from: 0, to: null} 取全部记录。
+  function rangeOf(mode) {
+    const now = Date.now();
+    if (mode === 'custom') {
+      const pf = pref();
+      let a = dayStart(pf.rangeFrom || todayStr(-6));
+      let b = dayEnd(pf.rangeTo || todayStr(0));
+      if (a == null) a = dayStart(todayStr(-6));
+      if (b == null) b = dayEnd(todayStr(0));
+      if (a > b) { const t = a; a = b; b = t; }
+      return { from: a, to: Math.min(b, now) };
+    }
+    if (mode === 'today') return { from: dayStart(todayStr(0)), to: null };  // 今天 = 当日 0 点到现在
+    return { from: now - 2 * 86400000, to: null };                           // 近三天 = 近 48 小时
+  }
+
+  function modeName(mode, rng) {
+    if (mode === 'custom' && rng) return dayStr(rng.from) + ' 至 ' + dayStr(rng.to);
+    return mode === 'today' ? '今天' : '近三天';
+  }
+
+  function fmt(d) {
+    const p = (x) => String(x).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function stamp() {
+    const d = new Date();
+    const p = (x) => String(x).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes());
+  }
+
+  async function render(res, log) {
+    const doc = new Doc();
+
+    // ---- 封面 / 说明 ----
+    doc.text('3C3U 基地情报站', { size: 56, bold: true });
+    doc.gap(6);
+    doc.text('3C3U Base Intelligence Station', { size: 24, color: '#8a8a8a' });
+    doc.gap(26);
+    const head = !res.sources.qq ? '服务器聊天'
+      : (res.mode === 'custom' ? modeName('custom', res.rng) : modeName(res.mode));
+    doc.text('情报包 · ' + head, { size: 36, bold: true, color: '#1a4d8f' });
+    doc.gap(10);
+    doc.text('生成时间：' + fmt(new Date()), { size: 24, color: '#555555' });
+    const customChat = !!(res.chat && res.chat.scope === 'custom');
+    if (!res.sources.qq) {
+      doc.text(customChat
+        ? '聊天范围：' + fmt(new Date(res.chat.from)) + ' 至 ' + fmt(new Date(res.chat.to || Date.now()))
+        : '时间范围：本地聊天库全部记录（聊天不按时间筛）', { size: 24, color: '#555555' });
+    } else if (res.rng.to) {
+      doc.text('时间范围：' + fmt(new Date(res.rng.from)) + ' 至 ' + fmt(new Date(res.rng.to)),
+        { size: 24, color: '#555555' });
+    } else {
+      doc.text('时间范围：' + fmt(new Date(res.rng.from)) + ' 起，截至生成时刻', { size: 24, color: '#555555' });
+    }
+    if (customChat && res.sources.qq) {
+      doc.text('聊天范围：' + fmt(new Date(res.chat.from)) + ' 至 ' + fmt(new Date(res.chat.to || Date.now())),
+        { size: 24, color: '#555555' });
+    }
+    const srcLine = [
+      res.sources.qq ? 'QQ 频道帖子' : '',
+      res.sources.info
+        ? (customChat ? '服务器聊天（自定义时间段，3c3u.info）' : '服务器聊天（本地记录，3c3u.info）')
+        : ''
+    ].filter(Boolean).join(' + ');
+    doc.text('信息源：' + srcLine, { size: 24, color: '#555555' });
+    if (res.sources.qq) {
+      doc.text('抓取板块：日常讨论 / 建造者 / 教程科普（匿名可读范围）', { size: 24, color: '#555555' });
+    }
+    doc.gap(8);
+    const statLine = [];
+    if (res.sources.qq) {
+      statLine.push('帖子 ' + res.stat.inRange + ' 条 → 候选 ' + res.stat.cand + ' → 收录 ' + res.posts.length);
+    }
+    if (res.sources.info) {
+      statLine.push('聊天 ' + res.chat.total + ' 条 → 命中 ' + res.chat.segs.length + ' 段');
+    }
+    doc.text(statLine.join('；'), { size: 26, bold: true });
+    doc.gap(24);
+
+    doc.text('如何使用该 PDF', { size: 32, bold: true });
+    doc.gap(6);
+    [
+      '1. 整份丢给任意 AI 对话，让它先看截图里的坐标，再看正文。',
+      '2. 要求它按「值不值得跑一趟」排序，并说明理由（物资量、是否已被人掏过、距离）。',
+      '3. 截图里没露坐标的条目，让它标成「需人工确认」，别硬猜。'
+    ].concat(res.sources.info ? [
+      '4. 聊天部分按对话顺序给：▶ 是命中的那句，前后是上下文，最后是同一个人更早说过的话。'
+    ] : []).forEach((t) => doc.text(t, { size: 24, lh: 42 }));
+    doc.gap(20);
+
+    doc.text('判定标准（本包如何筛选的）', { size: 32, bold: true });
+    doc.gap(6);
+    const kwGroups = {};
+    for (const w in CFG.keywords) (kwGroups[CFG.keywords[w]] = kwGroups[CFG.keywords[w]] || []).push(w);
+    const kwLine = Object.keys(kwGroups).map(Number).sort((a, b) => b - a)
+      .map((v) => '+' + v + ' ' + kwGroups[v].join('/')).join('，');
+    [
+      '· 关键词加权：' + kwLine + '。',
+      '· 正文里出现成对数字（如 880000 960000）再 +6。',
+      '· 负向词（' + CFG.negative.slice(0, 6).join('/') + '…）每个 −2；正文不足 6 字 −3。',
+      '· 「' + CFG.drop.slice(0, 3).join('/') + '」这类交易帖直接剔除。',
+      '· 过线分数：帖子 ' + CFG.threshold + ' 分，一个包最多 ' + CFG.maxPosts + ' 条。'
+    ].concat(res.sources.info ? [
+      '· 聊天按 ' + CFG.chatThreshold + ' 分过线（聊天口语化，线放低），每段带前后各 3 条上下文，并附同玩家更早的发言。'
+    ] : []).forEach((t) => doc.text(t, { size: 23, lh: 40 }));
+    doc.gap(20);
+
+    doc.text('坐标坑（给 AI 的提醒）', { size: 32, bold: true });
+    doc.gap(6);
+    [
+      '· 截图里通常只露 X / Z 两个数，Y 轴看不到，别当成缺数据。',
+      '· 坐标可能是负数，负号容易在截图里被截掉或看成破折号。',
+      '· 下界坐标要乘 8 才是主世界对应位置。',
+      '· 帖子里写「自取」不代表物资还在，可能早被人掏空。'
+    ].forEach((t) => doc.text(t, { size: 23, lh: 40 }));
+
+    // ---- 正文：QQ 频道帖子 ----
+    if (res.sources.qq) {
+      doc.hr();
+      doc.text('一、QQ 频道帖子', { size: 34, bold: true, color: '#1a4d8f' });
+      doc.gap(6);
+    }    if (res.sources.qq && !res.posts.length) {
+      doc.text('本次区间内没有过线的帖子。', { size: 30, bold: true, color: '#a33' });
+      doc.gap(8);
+      doc.text('要么这几天频道确实没人发坐标，要么分数卡得太紧——可以把分数线调低后重跑。',
+        { size: 24, color: '#555555' });
+    }
+
+    for (let i = 0; i < res.posts.length; i++) {
+      const p = res.posts[i];
+      doc.hr();
+      doc.ensure(120);
+      doc.text('#' + (i + 1) + '  ' + p.author, { size: 34, bold: true });
+      doc.gap(2);
+      doc.text(fmt(p.date) + '   ·   ' + p.board + '   ·   评分 ' + p.score +
+        (p.coords.length ? '   ·   坐标 ' + p.coords.map((c) => numStr(c[0]) + ', ' + numStr(c[1])).join(' / ') : ''),
+        { size: 22, color: '#1a4d8f' });
+      doc.gap(10);
+      // 长文会吃掉整页，而且模型也读不完；截 800 字，标出原长度
+      const body = p.text || '';
+      doc.text(body.length > 800
+        ? body.slice(0, 800) + '……（略，原帖 ' + body.length + ' 字）'
+        : (body || '（无正文）'), { size: 25, lh: 42 });
+      doc.gap(4);
+      doc.text('原帖：' + p.url, { size: 20, color: '#5b7ea8' });
+      doc.gap(8);
+      if (p.images && p.images.length) {
+        const shots = [];
+        let bad = 0;
+        for (const c of p.images.slice(0, CFG.maxImgs)) {
+          try { shots.push(await shrink(c)); } catch (e) { bad += 1; }
+        }
+        log('#' + (i + 1) + ' 截图 ' + shots.length + '/' + Math.min(p.images.length, CFG.maxImgs) +
+          (bad ? '（' + bad + ' 张失败）' : ''));
+        for (const s of shots) {
+          await doc.image(s, { maxH: 620 });
+          // 图后面标一句归属，避免图被挤到下一页时看起来像下一条的
+          doc.text('（#' + (i + 1) + ' ' + p.author + ' 的截图）', { size: 18, color: '#9a9a9a', lh: 28 });
+        }
+        if (!shots.length) doc.text('（截图抓取失败，请点开原帖看）', { size: 21, color: '#a33' });
+      }
+      if (p.videos && p.videos.length) {
+        const vurl = p.videos[0];
+        if (pref().frames && HAS_GM) {
+          try {
+            log('#' + (i + 1) + ' 抽视频帧…');
+            const fr = await grabFrames(vurl);
+            for (const f of fr) await doc.image(f, { maxH: 400 });
+            doc.text('（#' + (i + 1) + ' ' + p.author + ' 的视频，抽 ' + fr.length + ' 帧）',
+              { size: 18, color: '#9a9a9a', lh: 28 });
+          } catch (e) {
+            doc.text('（视频抽帧失败：' + (e && e.message ? e.message : e) + '，请点原帖看）',
+              { size: 21, color: '#a33' });
+          }
+        } else {
+          doc.text('（本条含视频，未勾选抽帧，需人工查看）', { size: 21, color: '#a33' });
+        }
+        doc.text('视频：' + vurl, { size: 20, color: '#5b7ea8' });
+      }
+      doc.gap(18);
+    }
+
+    // ---- 正文：服务器聊天命中段 ----
+    if (res.sources.info) {
+      const hm = (ts) => {
+        const d = new Date(ts * 1000);
+        const q = (x) => String(x).padStart(2, '0');
+        return q(d.getHours()) + ':' + q(d.getMinutes());
+      };
+      doc.hr();
+      doc.text((res.sources.qq ? '二' : '一') + '、服务器聊天命中', { size: 34, bold: true, color: '#1a4d8f' });
+      doc.gap(6);
+      if (!res.chat.total) {
+        doc.text('本地还没有这段区间的聊天记录。',
+          { size: 26, bold: true, color: '#a33' });
+        doc.gap(6);
+        doc.text('聊天库是「边看边记」攒出来的：勾着「服务器聊天」并开着频道页面才会往里记，第一次用是空的。',
+          { size: 23, color: '#555555', lh: 40 });
+      } else if (!res.chat.segs.length) {
+        doc.text('这段区间记到 ' + res.chat.total + ' 条聊天，没有命中关键词的。', { size: 26, bold: true });
+      }
+
+      for (let i = 0; i < res.chat.segs.length; i++) {
+        const s = res.chat.segs[i];
+        doc.hr();
+        doc.ensure(150);
+        doc.text('聊#' + (i + 1) + '  ' + s.hit.name, { size: 30, bold: true });
+        doc.gap(2);
+        doc.text(fmt(new Date(s.hit.ts * 1000)) + '   ·   评分 ' + s.hit.score +
+          (s.coords.length ? '   ·   坐标 ' + s.coords.map((c) => numStr(c[0]) + ', ' + numStr(c[1])).join(' / ') : ''),
+          { size: 22, color: '#1a4d8f' });
+        doc.gap(8);
+        doc.text('对话上下文（▶ 是命中的那句）', { size: 24, bold: true });
+        doc.gap(4);
+        s.ctx.forEach((c) => {
+          const hit = c.i === s.hit.i;
+          doc.text((hit ? '▶ ' : '　 ') + hm(c.ts) + '  ' + c.name + '：' + c.text,
+            { size: hit ? 24 : 22, lh: hit ? 40 : 36, color: hit ? '#111111' : '#666666' });
+        });
+        if (s.hist.length) {
+          doc.gap(8);
+          doc.text('同玩家更早的发言（' + s.hit.name + '，' + s.hist.length + ' 条）', { size: 24, bold: true });
+          doc.gap(4);
+          s.hist.forEach((c) => {
+            doc.text('　 ' + hm(c.ts) + '  ' + c.text, { size: 21, lh: 34, color: '#777777' });
+          });
+        }
+        doc.gap(16);
+      }
+    }
+
+    doc.finish('3C3U 基地情报站');
+
+    log('拼 PDF…');
+    const imgs = doc.pages.map((p) => {
+      const url = p.c.toDataURL('image/jpeg', 0.8);
+      return { u8: jpegBytes(url), w: p.c.width, h: p.c.height };
+    });
+    return buildPdf(imgs);
+  }
+
+  function save(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+
+  /* ============================ UI ============================ */
+
+  /* ===================== 频道实时列表（可往上翻历史） ===================== */
+
+  const CHAN_KEY = 'i3c_chan_v1';
+  const CHAN_MAX = 400;
+  const chan = [];
+  const chanSeen = new Set();
+  const boardCursor = {};          // board.id → 第一页的 feedAttchInfo
+  let chanEnd = false;
+  let chanCur = 0;
+  let chanAttch = '';
+  let chanStarted = false;
+  let chanLoading = false;
+  let chanUi = null;               // 有新帖时通知面板
+
+  function chanBoot() {
+    const d = STORE.get(CHAN_KEY, null);
+    if (Array.isArray(d)) {
+      d.forEach((x) => { if (x && x.key) { chan.push(x); chanSeen.add(x.key); } });
+      if (chan.length > CHAN_MAX) chan.splice(CHAN_MAX);
+    }
+  }
+  function chanSave() { try { STORE.set(CHAN_KEY, chan.slice(0, CHAN_MAX)); } catch (e) {} }
+
+  // 一页 feed → 过线的进列表（新→旧），返回新增条数
+  function chanAddFeeds(feeds) {
+    const batch = [];
+    (feeds || []).forEach((f) => {
+      const id = String(f.id || '');
+      if (!id) return;
+      const key = 'p' + id;
+      if (chanSeen.has(key)) return;
+      chanSeen.add(key);
+      const text = feedText(f);
+      const judge = liveJudge(text, false);
+      if (!judge) return;
+      const cands = feedImgCands(f);
+      batch.push({
+        key, ts: +(f.createTime || 0) * 1000,
+        name: (f.poster || {}).nick || '匿名', text,
+        score: judge.score, coords: judge.coords,
+        url: CFG.home + '/post/' + id,
+        thumb: (cands[0] || [])[0] || '',
+        nImg: cands.length,
+        nVid: feedVids(f).length
+      });
+    });
+    if (!batch.length) return 0;
+    batch.sort((a, b) => b.ts - a.ts).forEach((x) => {
+      let i = 0;
+      while (i < chan.length && chan[i].ts > x.ts) i++;
+      chan.splice(i, 0, x);
+    });
+    if (chan.length > CHAN_MAX) chan.splice(CHAN_MAX);
+    chanSave();
+    return batch.length;
+  }
+
+  // 往上翻：一个板块一页一页往旧翻，翻完换下一个板块，全完了就是到头
+  async function chanMore(log) {
+    if (chanEnd || chanLoading) return 0;
+    const say = typeof log === 'function' ? log : () => {};
+    if (!cap.ok && !(await bootstrap(say))) return 0;
+    chanLoading = true;
+    let added = 0;
+    try {
+      for (let guard = 0; guard < 4; guard++) {
+        const b = CFG.boards[chanCur];
+        if (!b) { chanEnd = true; break; }
+        if (!chanStarted) { chanAttch = boardCursor[b.id] || ''; chanStarted = true; }
+        const body = {
+          count: 10, from: 7,
+          channelSign: { guild_id: CFG.guild, channel_id: b.id },
+          feedAttchInfo: chanAttch,
+          sortOption: 1, need_top_info: false, render_sticker: true
+        };
+        let json = null;
+        try {
+          const r = await fetch(cap.url.replace(/(_t=)\d+/, '$1' + Date.now()), {
+            method: 'POST', credentials: 'include',
+            headers: apiHeaders(), body: JSON.stringify(body)
+          });
+          json = await r.json();
+        } catch (e) { say('加载更早失败：' + e.message); break; }
+
+        if (json && json.retcode && json.retcode !== 0) { cap.ok = false; cap.url = ''; break; }
+        const d = (json && json.data) || {};
+        const feeds = d.vecFeed || [];
+        if (feeds.length) added += chanAddFeeds(feeds);
+        const next = d.feedAttchInfo || '';
+        if (!feeds.length || d.isFinish || !next) {
+          // 这个板块到头，换下一个
+          boardCursor[b.id] = '';
+          chanCur += 1;
+          chanAttch = '';
+          chanStarted = false;
+          if (chanCur >= CFG.boards.length) { chanEnd = true; break; }
+          continue;
+        }
+        boardCursor[b.id] = next;
+        chanAttch = next;
+        if (added >= 4) break;
+        await sleep(160);
+      }
+    } finally { chanLoading = false; }
+    return added;
+  }
+
+  /* ===================== 打包：ZIP / DOCX / 文件夹 ===================== */
+
+  const enc8 = new TextEncoder();
+  const hmOf = (ts) => {
+    const d = new Date((+ts || 0) * 1000);
+    return isNaN(d.getTime()) ? '' : pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  };
+  const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  const CRC_T = (function () {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(u8) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function dosTime(d) {
+    const y = Math.max(1980, d.getFullYear());
+    return {
+      date: ((y - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(),
+      time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)
+    };
+  }
+
+  // 极简 ZIP（只存不压，够用且零依赖）
+  function zipBlob(entries) {
+    const parts = [];
+    const cen = [];
+    let off = 0;
+    const dt = dosTime(new Date());
+    entries.forEach((e) => {
+      const name = enc8.encode(e.name);
+      const data = e.u8;
+      const crc = crc32(data);
+      const lh = new Uint8Array(30 + name.length);
+      const dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true);
+      dv.setUint16(4, 20, true);
+      dv.setUint16(6, 0x0800, true);
+      dv.setUint16(8, 0, true);
+      dv.setUint16(10, dt.time, true);
+      dv.setUint16(12, dt.date, true);
+      dv.setUint32(14, crc, true);
+      dv.setUint32(18, data.length, true);
+      dv.setUint32(22, data.length, true);
+      dv.setUint16(26, name.length, true);
+      dv.setUint16(28, 0, true);
+      lh.set(name, 30);
+      parts.push(lh, data);
+
+      const ch = new Uint8Array(46 + name.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dt.time, true);
+      cv.setUint16(14, dt.date, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, data.length, true);
+      cv.setUint32(24, data.length, true);
+      cv.setUint16(28, name.length, true);
+      cv.setUint32(42, off, true);
+      ch.set(name, 46);
+      cen.push(ch);
+      off += lh.length + data.length;
+    });
+    const cenSize = cen.reduce((a, b) => a + b.length, 0);
+    const end = new Uint8Array(22);
+    const ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, cen.length, true);
+    ev.setUint16(10, cen.length, true);
+    ev.setUint32(12, cenSize, true);
+    ev.setUint32(16, off, true);
+    return new Blob(parts.concat(cen, [end]), { type: 'application/zip' });
+  }
+
+  // 极简 .docx：一份 document.xml 就够，Word / WPS 都能开
+  function docxBlob(paras) {
+    const body = paras.map((p) => {
+      const rpr = (p.b ? '<w:b/>' : '') +
+        (p.sz ? '<w:sz w:val="' + p.sz + '"/><w:szCs w:val="' + p.sz + '"/>' : '') +
+        (p.color ? '<w:color w:val="' + p.color + '"/>' : '');
+      return '<w:p><w:r>' + (rpr ? '<w:rPr>' + rpr + '</w:rPr>' : '') +
+        '<w:t xml:space="preserve">' + xmlEsc(p.t || '') + '</w:t></w:r></w:p>';
+    }).join('');
+    const doc = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+      body +
+      '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
+      '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>' +
+      '</w:body></w:document>';
+    return zipBlob([
+      { name: '[Content_Types].xml', u8: enc8.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>') },
+      { name: '_rels/.rels', u8: enc8.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>') },
+      { name: 'word/document.xml', u8: enc8.encode(doc) }
+    ]);
+  }
+
+  async function writeDir(dir, files, log) {
+    const made = {};
+    for (const f of files) {
+      const seg = f.name.split('/');
+      let d = dir;
+      for (let i = 0; i < seg.length - 1; i++) {
+        const key = seg.slice(0, i + 1).join('/');
+        if (!made[key]) made[key] = await d.getDirectoryHandle(seg[i], { create: true });
+        d = made[key];
+      }
+      const fh = await d.getFileHandle(seg[seg.length - 1], { create: true });
+      const w = await fh.createWritable();
+      await w.write(f.u8);
+      await w.close();
+    }
+    if (log) log('写进文件夹：' + files.length + ' 个文件');
+  }
+
+  /* ---------------------- 频道：导出 PDF / ZIP / 文件夹 ---------------------- */
+
+  const inRangeOf = (rng) => (tsMs) => tsMs >= rng.from && (rng.to == null || tsMs <= rng.to);
+
+  async function exportChan(mode, kind, frames, log, dir) {
+    const rng = rangeOf(mode);
+    if (!(await bootstrap(log))) throw new Error('没拿到接口请求：先在频道里点开一个板块，再点导出');
+    log('翻页取帖…');
+    const all = await grabAll(rng.from, log);
+    const within = inRangeOf(rng);
+    const inR = all.filter((r) => within(r.ts * 1000));
+    const cand = inR.filter((r) => r.score >= CFG.threshold)
+      .sort((a, b) => b.score - a.score).slice(0, CFG.maxPosts)
+      .sort((a, b) => b.ts - a.ts);
+    log('区间内 ' + inR.length + ' 帖，过线 ' + cand.length + ' 条');
+
+    if (kind === 'pdf') {
+      const res = {
+        rng, mode, posts: cand,
+        chat: { total: 0, segs: [] },
+        stat: { all: all.length, inRange: inR.length, cand: cand.length },
+        sources: { qq: true, info: false }
+      };
+      const blob = await render(res, log);
+      const name = '3C3U情报_' + stamp() + '.pdf';
+      save(blob, name);
+      return { name, n: cand.length, img: 0, frame: 0, size: blob.size };
+    }
+
+    const files = [];
+    const idx = [];
+    idx.push('3C3U 基地情报站 · 频道帖子');
+    idx.push('时间范围：' + (rng.to
+      ? fmt(new Date(rng.from)) + ' 至 ' + fmt(new Date(rng.to))
+      : fmt(new Date(rng.from)) + ' 起'));
+    idx.push('生成时间：' + fmt(new Date()));
+    idx.push('扫描 ' + all.length + ' 帖 → 区间内 ' + inR.length + ' → 过线 ' + cand.length + ' 条');
+    idx.push('');
+    let imgN = 0, frameN = 0;
+
+    for (let i = 0; i < cand.length; i++) {
+      const p = cand[i];
+      const no = String(i + 1).padStart(3, '0');
+      const coord = p.coords.length
+        ? p.coords.map((c) => numStr(c[0]) + ', ' + numStr(c[1])).join(' / ') : '';
+      const meta = fmt(p.date) + ' · ' + p.board + ' · 评分 ' + p.score + (coord ? ' · 坐标 ' + coord : '');
+      idx.push('#' + (i + 1) + '  ' + p.author + ' · ' + meta + ' · ' +
+        String(p.text || '').replace(/\s+/g, ' ').slice(0, 60) + '…');
+      let body = '#' + (i + 1) + '  ' + p.author + '\n' + meta + '\n原帖：' + p.url + '\n\n' +
+        (p.text || '（无正文）') + '\n';
+      const pics = [];
+
+      for (let k = 0; k < Math.min((p.images || []).length, CFG.maxImgs); k++) {
+        try {
+          const s = await shrink(p.images[k]);
+          const nm = 'img/' + no + '_' + (k + 1) + '.jpg';
+          files.push({ name: nm, u8: jpegBytes(s.dataUrl) });
+          pics.push(nm);
+          imgN += 1;
+        } catch (e) {}
+      }
+      if (frames && p.videos && p.videos.length) {
+        for (let vi = 0; vi < Math.min(p.videos.length, 2); vi++) {
+          try {
+            const frs = await grabFrames(p.videos[vi]);
+            frs.forEach((f, fi) => {
+              const nm = 'video/' + no + '_' + (vi + 1) + '-' + (fi + 1) + '.jpg';
+              files.push({ name: nm, u8: jpegBytes(f.dataUrl) });
+              pics.push(nm + '（视频 ' + (vi + 1) + ' 第 ' + (fi + 1) + ' 帧）');
+              frameN += 1;
+            });
+          } catch (e) { log('#' + (i + 1) + ' 抽帧失败：' + e.message); }
+        }
+      }
+      if (pics.length) body += '\n图片：\n' + pics.join('\n') + '\n';
+      files.push({ name: 'posts/' + no + '.txt', u8: enc8.encode(body) });
+      log('#' + (i + 1) + ' 完成' + (pics.length ? '（' + pics.length + ' 张）' : ''));
+    }
+
+    files.unshift({ name: 'index.txt', u8: enc8.encode(idx.join('\n')) });
+
+    if (kind === 'dir') {
+      await writeDir(dir, files, log);
+      return { name: (dir && dir.name) || '文件夹', n: cand.length, img: imgN, frame: frameN, size: 0 };
+    }
+    const blob = zipBlob(files);
+    const name = '3C3U情报_' + stamp() + '.zip';
+    save(blob, name);
+    return { name, n: cand.length, img: imgN, frame: frameN, size: blob.size };
+  }
+
+  /* ---------------------- 聊天：导出 PDF / Word / TXT ---------------------- */
+
+  async function exportChat(kind, opt, log) {
+    chatFlush();
+    const o = opt || { scope: 'all' };
+    const sc = o.scope === 'custom' ? 'custom' : 'all';
+    let from = 0, to = null;
+    if (sc === 'custom') {
+      from = isFinite(o.from) && o.from > 0 ? o.from : 0;
+      to = isFinite(o.to) && o.to > 0 ? o.to : null;
+    }
+    const seg = chatSegments(from, to, log);
+    const c = { from, to, scope: sc, total: seg.total, segs: seg.segs };
+
+    if (kind === 'pdf') {
+      const res = {
+        rng: { from: 0, to: null }, mode: '3', posts: [],
+        chat: c, stat: { all: 0, inRange: 0, cand: 0 },
+        sources: { qq: false, info: true }
+      };
+      const blob = await render(res, log);
+      const name = '3C3U聊天_' + stamp() + '.pdf';
+      save(blob, name);
+      return { name, n: c.segs.length, total: c.total, size: blob.size };
+    }
+
+    const rangeLine = c.scope === 'custom'
+      ? '范围：' + fmt(new Date(c.from)) + ' 至 ' + fmt(new Date(c.to || Date.now()))
+      : '范围：本地聊天库全部记录';
+    const lines = ['3C3U.info 服务器聊天命中', rangeLine, '生成时间：' + fmt(new Date()),
+      '记到 ' + c.total + ' 条 → 命中 ' + c.segs.length + ' 段', ''];
+    const paras = [
+      { t: '3C3U.info 服务器聊天命中', b: 1, sz: 34 },
+      { t: rangeLine, sz: 20 },
+      { t: '生成时间：' + fmt(new Date()), sz: 20 },
+      { t: '记到 ' + c.total + ' 条 → 命中 ' + c.segs.length + ' 段', b: 1, sz: 24 },
+      { t: '', sz: 18 }
+    ];
+
+    c.segs.forEach((s, i) => {
+      const coord = s.coords.length
+        ? ' · 坐标 ' + s.coords.map((x) => numStr(x[0]) + ', ' + numStr(x[1])).join(' / ') : '';
+      const meta = fmt(new Date(s.hit.ts * 1000)) + ' · 评分 ' + s.hit.score + coord;
+      lines.push('== 聊#' + (i + 1) + ' ' + s.hit.name + ' ==', meta);
+      paras.push({ t: '聊#' + (i + 1) + '  ' + s.hit.name, b: 1, sz: 28 });
+      paras.push({ t: meta, sz: 20 });
+      s.ctx.forEach((cc) => {
+        const ln = (cc.i === s.hit.i ? '▶ ' : '　 ') + hmOf(cc.ts) + '  ' + cc.name + '：' + cc.text;
+        lines.push(ln);
+        paras.push({ t: ln, b: cc.i === s.hit.i ? 1 : 0, sz: 21 });
+      });
+      if (s.hist.length) {
+        lines.push('同玩家更早：');
+        paras.push({ t: '同玩家更早的发言（' + s.hit.name + '）', sz: 22 });
+        s.hist.forEach((cc) => {
+          const ln = '　 ' + hmOf(cc.ts) + '  ' + cc.text;
+          lines.push(ln);
+          paras.push({ t: ln, sz: 20 });
+        });
+      }
+      lines.push('');
+      paras.push({ t: '', sz: 18 });
+    });
+    if (!c.segs.length) {
+      lines.push('（这段没有命中关键词的聊天）');
+      paras.push({ t: '（这段没有命中关键词的聊天）', sz: 22 });
+    }
+
+    let blob, name;
+    if (kind === 'docx') {
+      blob = docxBlob(paras);
+      name = '3C3U聊天_' + stamp() + '.docx';
+    } else {
+      blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      name = '3C3U聊天_' + stamp() + '.txt';
+    }
+    save(blob, name);
+    return { name, n: c.segs.length, total: c.total, size: blob.size };
+  }
+
+
+
+  function initUI() {
+    if (document.getElementById('i3c-host')) return;
+    const host = document.createElement('div');
+    host.id = 'i3c-host';
+    host.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483000;';
+    document.documentElement.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+
+    root.innerHTML = `
+      <style>
+        .box{width:360px;max-height:calc(100vh - 36px);display:flex;flex-direction:column;
+             background:#111214;border:1px solid #26272b;border-radius:14px;overflow:hidden;
+             box-shadow:0 12px 40px rgba(0,0,0,.55);color:#e9e9ea;
+             font:13px/1.55 "Microsoft YaHei",-apple-system,sans-serif}
+        .hd{display:flex;align-items:center;gap:8px;padding:10px 13px;background:#161719;
+            border-bottom:1px solid #26272b;font-weight:600;cursor:pointer;flex:0 0 auto;user-select:none}
+        .hd .t{font-size:13.5px}
+        .hd .m{margin-left:auto;display:flex;gap:12px;font-size:11.5px;font-weight:400;color:#8d9096}
+        .hd .sw{color:#6fb4ff;cursor:pointer}
+        .pane{overflow:auto;max-height:calc(100vh - 80px)}
+        .pane::-webkit-scrollbar,.feed::-webkit-scrollbar,.st::-webkit-scrollbar{width:6px}
+        .pane::-webkit-scrollbar-thumb,.feed::-webkit-scrollbar-thumb,.st::-webkit-scrollbar-thumb{
+            background:#33353a;border-radius:3px}
+        .mod{padding:10px 12px 12px;border-bottom:1px solid #222327}
+        .mhd{display:flex;align-items:center;gap:6px;margin-bottom:7px}
+        .mhd b{font-size:13px;letter-spacing:.3px}
+        .mhd .sub{margin-left:auto;font-size:10.5px;color:#8d9096}
+        .dot{width:7px;height:7px;border-radius:50%;background:#4a4c52;flex:0 0 auto}
+        .dot.on{background:#38d06a;box-shadow:0 0 0 3px rgba(56,208,106,.15)}
+        .feed{height:198px;overflow:auto;background:#0c0d0e;border:1px solid #222327;
+              border-radius:10px;padding:6px}
+        .feed.short{height:148px}
+        .top{text-align:center;font-size:10.5px;color:#6b6e75;padding:2px 0 5px;user-select:none}
+        .top.act{cursor:pointer;color:#6fb4ff}
+        .top.blank{padding:22px 0 26px;line-height:1.8;color:#5c5f66}
+        .it{background:#191a1d;border:1px solid #26272b;border-radius:9px;padding:7px 8px;margin-bottom:6px}
+        .ih{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#8d9096}
+        .ih b{font-size:12px;color:#e9e9ea;font-weight:600;max-width:136px;overflow:hidden;
+              text-overflow:ellipsis;white-space:nowrap}
+        .ih .tm{margin-left:auto;flex:0 0 auto}
+        .ih .sc{color:#ff7a52;font-weight:600;flex:0 0 auto}
+        .tx{font-size:12px;color:#c9cace;margin-top:3px;line-height:1.5;white-space:pre-wrap;
+            word-break:break-all;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+        .med{display:flex;gap:5px;margin-top:5px;flex-wrap:wrap;align-items:center}
+        .med img{width:56px;height:56px;object-fit:cover;border-radius:6px;background:#26272b;cursor:pointer}
+        .med .vt{font-size:10px;color:#ffd479;background:#2a2416;border:1px solid #4a3c1c;
+                 padding:1px 5px;border-radius:5px}
+        .ia{margin-top:5px;display:flex;gap:10px;flex-wrap:wrap}
+        .ia a,.ia button{font:10.5px/1 inherit;color:#6fb4ff;background:none;border:0;padding:1px 0;
+                         cursor:pointer;text-decoration:none;font-family:inherit}
+        .empty{font-size:11px;color:#6b6e75;text-align:center;padding:20px 8px;line-height:1.8;white-space:pre-wrap}
+        .exp{margin-top:8px}
+        .row{display:flex;align-items:center;gap:7px;margin-bottom:6px}
+        .row .lbl{flex:0 0 26px;font-size:10.5px;color:#8d9096}
+        .chips{flex:1;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:5px}
+        .chip{text-align:center;padding:4px 0;border:1px solid #33353a;border-radius:7px;font-size:11px;
+              color:#b9bbc1;background:#17181b;cursor:pointer;user-select:none;white-space:nowrap}
+        .chip.on{background:#21466f;border-color:#3d7ec0;color:#eaf3ff;font-weight:600}
+        .custom{display:none;gap:5px;align-items:center;margin:-1px 0 6px 33px}
+        .custom input{flex:1;min-width:0;font:11px/1.4 inherit;padding:3px 5px;border:1px solid #33353a;
+                      border-radius:6px;background:#17181b;color:#d7d8dc;color-scheme:dark}
+        .custom span{font-size:10.5px;color:#8d9096}
+        .custom.col{flex-direction:column;gap:4px}
+        .custom .crow{display:flex;align-items:center;gap:6px}
+        .custom .crow span{flex:0 0 12px}
+        .custom .crow input{flex:1;min-width:0}
+        .vf{display:flex;align-items:center;gap:6px;font-size:11.5px;color:#c9cace;cursor:pointer;
+            margin:2px 0 0 33px;user-select:none}
+        .vf input{appearance:none;-webkit-appearance:none;width:13px;height:13px;margin:0;border:1px solid #4a4c52;
+            border-radius:3px;background:#0c0d0e;position:relative;cursor:pointer}
+        .vf input:checked{background:#e8543f;border-color:#e8543f}
+        .vf input:checked::after{content:"";position:absolute;left:3.5px;top:1px;width:4px;height:7px;
+            border:1.8px solid #fff;border-top:0;border-left:0;transform:rotate(40deg)}
+        .warn{display:none;margin:3px 0 2px 52px;font-size:10px;color:#ff5a45;line-height:1.5}
+        .go{width:100%;margin-top:7px;padding:8px 0;border:0;border-radius:9px;background:#e8543f;
+            color:#fff;font:600 13px/1.4 inherit;cursor:pointer}
+        .go[disabled]{background:#3a3b3f;color:#8d9096;cursor:default}
+        .st{margin-top:6px;font-size:10.5px;color:#8d9096;min-height:14px;white-space:pre-wrap;
+            max-height:76px;overflow:auto;line-height:1.5}
+        .st:empty{display:none}
+        .ai{border-top:1px solid #222327;padding:9px 12px 12px}
+        .ai summary{font-size:11px;color:#6fb4ff;cursor:pointer;outline:none;user-select:none}
+        .aif{display:flex;flex-direction:column;gap:5px;margin-top:7px}
+        .aif input{font:11.5px/1.4 inherit;padding:4px 6px;border:1px solid #33353a;border-radius:6px;
+                   background:#17181b;color:#d7d8dc}
+        .aif button{padding:6px 0;border:0;border-radius:7px;background:#21466f;color:#eaf3ff;
+                    font:600 12px/1.4 inherit;cursor:pointer}
+        .aif button[disabled]{background:#3a3b3f;color:#8d9096}
+        .aist{font-size:10px;color:#8d9096;line-height:1.5;word-break:break-all}
+        .aiout{display:none;margin:0;max-height:150px;overflow:auto;white-space:pre-wrap;
+               word-break:break-all;background:#0c0d0e;border:1px solid #222327;border-radius:7px;
+               padding:6px 7px;font:11.5px/1.55 inherit;color:#d7d8dc;cursor:copy}
+        .hid .pane{display:none}
+      </style>
+      <div class="box" id="box">
+        <div class="hd" id="hd">
+          <span class="t" id="ttl">3C3U 基地情报站</span>
+          <span class="m"><span class="sw" id="lvsw">暂停</span><span id="fold">收起</span></span>
+        </div>
+        <div class="pane" id="pane">
+          <div class="mod">
+            <div class="mhd">
+              <span class="dot" id="d1"></span><b>3C3U|禁止广告</b>
+              <span class="sub" id="c1st">频道 · 0 条</span>
+            </div>
+            <div class="feed" id="c1list"></div>
+            <div class="exp">
+              <div class="row"><span class="lbl">时间</span>
+                <div class="chips" id="chips">
+                  <div class="chip" data-m="today">今天</div>
+                  <div class="chip on" data-m="3">近三天</div>
+                  <div class="chip" data-m="custom">自定义</div>
+                </div>
+              </div>
+              <div class="custom" id="custom">
+                <input type="date" id="df"><span>至</span><input type="date" id="dt">
+              </div>
+              <div class="row"><span class="lbl">格式</span>
+                <div class="chips" id="fchips">
+                  <div class="chip on" data-f="pdf">PDF</div>
+                  <div class="chip" data-f="zip">ZIP</div>
+                  <div class="chip" data-f="dir">文件夹</div>
+                </div>
+              </div>
+              <label class="vf" id="vwrap"><input type="checkbox" id="vf">视频抽帧</label>
+              <div class="warn" id="vwarn">每条视频 3 帧，勾选会大幅延长导出速度！</div>
+              <button class="go" id="go1">导出</button>
+              <div class="st" id="st1">就绪</div>
+            </div>
+          </div>
+
+          <div class="mod">
+            <div class="mhd">
+              <span class="dot" id="d2"></span><b>3C3U.info</b>
+              <span class="sub" id="c2st">聊天 · 0 条</span>
+            </div>
+            <div class="feed short" id="c2list"></div>
+            <div class="exp">
+              <div class="row"><span class="lbl">范围</span>
+                <div class="chips" id="schips">
+                  <div class="chip on" data-s="all">全部</div>
+                  <div class="chip" data-s="custom">自定义</div>
+                </div>
+              </div>
+              <div class="custom col" id="ccustom">
+                <div class="crow"><span>从</span><input type="datetime-local" id="cf"></div>
+                <div class="crow"><span>到</span><input type="datetime-local" id="ct"></div>
+              </div>
+              <div class="row"><span class="lbl">格式</span>
+                <div class="chips" id="cfchips">
+                  <div class="chip on" data-f="pdf">PDF</div>
+                  <div class="chip" data-f="docx">Word</div>
+                  <div class="chip" data-f="txt">TXT</div>
+                </div>
+              </div>
+              <button class="go" id="go2">导出</button>
+              <div class="st" id="st2">就绪</div>
+            </div>
+          </div>
+
+          <details class="ai" id="aiwrap">
+            <summary>接入大模型API</summary>
+            <div class="aif">
+              <input id="ai-base" placeholder="接口地址，例：http://127.0.0.1:11434/v1">
+              <input id="ai-model" placeholder="模型名，例：qwen2.5:7b">
+              <input id="ai-key" type="password" placeholder="API Key（本地模型留空）">
+              <button id="ai-go">分析当前情报</button>
+              <div class="aist" id="ai-st">支持 OpenAI 兼容的 chat/completions；地址填到 /v1 为止</div>
+              <pre class="aiout" id="ai-out"></pre>
+            </div>
+          </details>
+        </div>
+      </div>`;
+
+    const $ = (s) => root.querySelector(s);
+    const p0 = pref();
+
+    const el = (tag, cls, text) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
+    };
+    const tshort = (ms) => {
+      const d = new Date(ms || 0);
+      if (isNaN(d.getTime())) return '';
+      return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
+        pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    };
+    const copyText = (text, btn) => {
+      const done = () => {
+        const old = btn.textContent;
+        btn.textContent = '已复制';
+        setTimeout(() => { btn.textContent = old; }, 1200);
+      };
+      const fb = () => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); done(); } catch (e) {}
+        ta.remove();
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, fb);
+      } else fb();
+    };
+
+    /* ---------------- 偏好：时间档 / 导出格式 ---------------- */
+    let mode1 = ['today', '3', 'custom'].indexOf(p0.mode) >= 0 ? p0.mode : '3';
+    let fmt1 = ['pdf', 'zip', 'dir'].indexOf(p0.fmtChan) >= 0 ? p0.fmtChan : 'pdf';
+    let fmt2 = ['pdf', 'docx', 'txt'].indexOf(p0.fmtChat) >= 0 ? p0.fmtChat : 'pdf';
+    let scope2 = p0.chatScope === 'custom' ? 'custom' : 'all';
+
+    const setSt = (n, t) => { $('#st' + n).textContent = t; };
+    const paintChips = (id, attr, val) => {
+      root.querySelectorAll('#' + id + ' .chip').forEach((x) => {
+        x.classList.toggle('on', x.dataset[attr] === val);
+      });
+    };
+    paintChips('chips', 'm', mode1);
+    paintChips('fchips', 'f', fmt1);
+    paintChips('schips', 's', scope2);
+    paintChips('cfchips', 'f', fmt2);
+
+    const df = $('#df'), dt = $('#dt');
+    df.value = p0.rangeFrom || todayStr(-6);
+    dt.value = p0.rangeTo || todayStr(0);
+    const paintCustom = () => { $('#custom').style.display = mode1 === 'custom' ? 'flex' : 'none'; };
+    paintCustom();
+
+    // 聊天自定义时间段（精确到分）
+    const cf = $('#cf'), ct = $('#ct');
+    const dtLocal = (ms) => {
+      const d = new Date(ms), q = (x) => String(x).padStart(2, '0');
+      return d.getFullYear() + '-' + q(d.getMonth() + 1) + '-' + q(d.getDate()) +
+        'T' + q(d.getHours()) + ':' + q(d.getMinutes());
+    };
+    cf.value = p0.chatFrom || dtLocal(Date.now() - 6 * 3600000);
+    ct.value = p0.chatTo || dtLocal(Date.now());
+    const paintCCustom = () => { $('#ccustom').style.display = scope2 === 'custom' ? 'flex' : 'none'; };
+    paintCCustom();
+    [cf, ct].forEach((x) => x.addEventListener('change', () => {
+      if (cf.value && ct.value && cf.value > ct.value) { const t = cf.value; cf.value = ct.value; ct.value = t; }
+      setPref({ chatFrom: cf.value, chatTo: ct.value });
+    }));
+
+    $('#chips').addEventListener('click', (e) => {
+      const c = e.target.closest('.chip');
+      if (!c) return;
+      mode1 = c.dataset.m;
+      setPref({ mode: mode1 });
+      paintChips('chips', 'm', mode1);
+      paintCustom();
+      if (mode1 === 'custom') {
+        if (df.value && dt.value && df.value > dt.value) { const t = df.value; df.value = dt.value; dt.value = t; }
+        setPref({ rangeFrom: df.value, rangeTo: dt.value });
+      }
+    });
+    [df, dt].forEach((x) => x.addEventListener('change', () => {
+      if (df.value && dt.value && df.value > dt.value) { const t = df.value; df.value = dt.value; dt.value = t; }
+      setPref({ rangeFrom: df.value, rangeTo: dt.value });
+    }));
+
+    $('#fchips').addEventListener('click', (e) => {
+      const c = e.target.closest('.chip');
+      if (!c) return;
+      fmt1 = c.dataset.f;
+      setPref({ fmtChan: fmt1 });
+      paintChips('fchips', 'f', fmt1);
+    });
+    $('#cfchips').addEventListener('click', (e) => {
+      const c = e.target.closest('.chip');
+      if (!c) return;
+      fmt2 = c.dataset.f;
+      setPref({ fmtChat: fmt2 });
+      paintChips('cfchips', 'f', fmt2);
+    });
+    $('#schips').addEventListener('click', (e) => {
+      const c = e.target.closest('.chip');
+      if (!c) return;
+      scope2 = c.dataset.s;
+      setPref({ chatScope: scope2 });
+      paintChips('schips', 's', scope2);
+      paintCCustom();
+    });
+
+    // 抽帧只有油猴版能用；勾了才亮红字
+    const vf = $('#vf');
+    if (!HAS_GM) $('#vwrap').style.display = 'none';
+    vf.checked = !!p0.frames;
+    const paintWarn = () => { $('#vwarn').style.display = vf.checked ? 'block' : 'none'; };
+    paintWarn();
+    vf.addEventListener('change', () => { setPref({ frames: vf.checked }); paintWarn(); });
+
+    /* ---------------- 频道列表 ---------------- */
+    const feed1 = $('#c1list'), feed2 = $('#c2list');
+    let moreBusy = false;
+
+    const cardPost = (x) => {
+      const it = el('div', 'it');
+      const h = el('div', 'ih');
+      h.appendChild(el('b', '', x.name || '匿名'));
+      h.appendChild(el('span', 'tm', tshort(x.ts)));
+      h.appendChild(el('span', 'sc', String(x.score)));
+      it.appendChild(h);
+      it.appendChild(el('div', 'tx', x.text || ''));
+      if (x.thumb || x.nVid) {
+        const med = el('div', 'med');
+        if (x.thumb) {
+          const im = document.createElement('img');
+          im.src = x.thumb;
+          im.loading = 'lazy';
+          im.alt = '';
+          im.addEventListener('click', () => window.open(x.url, '_blank'));
+          med.appendChild(im);
+          if (x.nImg > 1) med.appendChild(el('span', 'vt', '图 ' + x.nImg));
+        }
+        if (x.nVid) med.appendChild(el('span', 'vt', '▶ 视频 ' + x.nVid));
+        it.appendChild(med);
+      }
+      if (x.url) {
+        const bar = el('div', 'ia');
+        const a = document.createElement('a');
+        a.href = x.url; a.target = '_blank'; a.textContent = '看原帖';
+        bar.appendChild(a);
+        if (x.coords && x.coords.length) {
+          const c = x.coords[0];
+          const b = el('button', '', '复制坐标 ' + numStr(c[0]) + ', ' + numStr(c[1]));
+          b.addEventListener('click', () => copyText(numStr(c[0]) + ' ' + numStr(c[1]), b));
+          bar.appendChild(b);
+        }
+        it.appendChild(bar);
+      }
+      return it;
+    };
+
+    const paintChan = (anchor) => {
+      const h0 = feed1.scrollHeight, t0 = feed1.scrollTop;
+      feed1.textContent = '';
+      const top = el('div', 'top' + (chanEnd ? ' blank' : ' act'),
+        chanEnd ? '这里已经到头了' : '上滑加载更早的情报…');
+      if (!chanEnd) top.addEventListener('click', () => more());
+      feed1.appendChild(top);
+      if (!chan.length) {
+        feed1.appendChild(el('div', 'empty', '还没筛到有价值的帖子。\n新帖一到就自动出现在这里。'));
+      } else {
+        chan.forEach((x) => feed1.appendChild(cardPost(x)));
+      }
+      if (anchor) {
+        // 本来就在顶部（看最新）就别把它顶下去；翻历史时才按增量补回原位置
+        feed1.scrollTop = t0 < 10 ? 0 : (feed1.scrollHeight - h0 + t0);
+      }
+      $('#c1st').textContent = '频道 · ' + chan.length + ' 条';
+    };
+
+    const more = async () => {
+      if (moreBusy || chanEnd) return;
+      moreBusy = true;
+      const top = feed1.querySelector('.top');
+      if (top) { top.textContent = '加载中…'; top.classList.remove('act'); }
+      try { await chanMore(() => {}); } catch (e) {}
+      moreBusy = false;
+      paintChan(true);
+      if (!chanEnd && feed1.scrollHeight <= feed1.clientHeight + 8) setTimeout(() => more(), 80);
+    };
+
+    feed1.addEventListener('scroll', () => {
+      if (feed1.scrollTop < 60 && !chanEnd && !moreBusy) more();
+    });
+
+    /* ---------------- 聊天列表 ---------------- */
+    const paintChat = () => {
+      const atTop = feed2.scrollTop < 10;
+      feed2.textContent = '';
+      const all = live.filter((x) => x.src === 'chat');
+      const items = all.slice().sort((a, b) => b.ts - a.ts).slice(0, 60);
+      if (!items.length) {
+        feed2.appendChild(el('div', 'empty', '还没筛到有价值的聊天。\n3c3u.info 的话会实时出现在这里。'));
+      }
+      items.forEach((x) => {
+        const it = el('div', 'it');
+        const h = el('div', 'ih');
+        h.appendChild(el('b', '', x.name || '匿名'));
+        h.appendChild(el('span', 'tm', tshort(x.ts)));
+        h.appendChild(el('span', 'sc', String(x.score)));
+        it.appendChild(h);
+        it.appendChild(el('div', 'tx', x.text || ''));
+        if (x.coords && x.coords.length) {
+          const c = x.coords[0];
+          const bar = el('div', 'ia');
+          const b = el('button', '', '复制坐标 ' + numStr(c[0]) + ', ' + numStr(c[1]));
+          b.addEventListener('click', () => copyText(numStr(c[0]) + ' ' + numStr(c[1]), b));
+          bar.appendChild(b);
+          it.appendChild(bar);
+        }
+        feed2.appendChild(it);
+      });
+      if (atTop) feed2.scrollTop = 0;
+      $('#c2st').textContent = '聊天 · ' + all.length + ' 条';
+    };
+
+    /* ---------------- 监听状态 ---------------- */
+    liveUiState = () => {
+      $('#d1').classList.toggle('on', liveOn);
+      $('#d2').classList.toggle('on', liveOn);
+      const sw = $('#lvsw');
+      sw.textContent = liveOn ? '暂停' : '开始';
+      sw.style.color = liveOn ? '#8d9096' : '#6fb4ff';
+    };
+    chanUi = (n) => {
+      paintChan(true);
+      if (folded) {
+        liveUnread += (n || 1);
+        $('#ttl').textContent = '3C3U 基地情报站 · ' + liveUnread + ' 新';
+      }
+    };
+    liveUiChat = () => { paintChat(); };
+
+    $('#lvsw').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (liveOn) { liveStop(); setSt(1, '已暂停'); }
+      else { liveStart(); setSt(1, ''); }
+    });
+
+    // 收起 / 展开
+    let folded = false;
+    $('#hd').addEventListener('click', (e) => {
+      if (e.target.id === 'lvsw') return;
+      folded = !folded;
+      $('#box').classList.toggle('hid', folded);
+      $('#fold').textContent = folded ? '展开' : '收起';
+      if (folded) {
+        $('#ttl').textContent = liveUnread ? '3C3U 基地情报站 · ' + liveUnread + ' 新' : '3C3U 基地情报站';
+      } else {
+        liveUnread = 0;
+        $('#ttl').textContent = '3C3U 基地情报站';
+      }
+    });
+
+    /* ---------------- 导出 ---------------- */
+    let busy1 = false, busy2 = false;
+
+    $('#go1').addEventListener('click', async () => {
+      if (busy1) return;
+      let dir = null;
+      if (fmt1 === 'dir') {
+        if (!window.showDirectoryPicker) { setSt(1, '浏览器不支持，请选择其它格式'); return; }
+        try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }); }
+        catch (e) { setSt(1, '已取消'); return; }
+      }
+      busy1 = true;
+      const btn = $('#go1');
+      btn.disabled = true;
+      btn.textContent = '处理中…';
+      try {
+        const r = await exportChan(mode1, fmt1, vf.checked, (m) => setSt(1, m), dir);
+        setSt(1, '已导出：' + r.name + '\n' + r.n + ' 条' +
+          (r.img ? ' · 图 ' + r.img : '') + (r.frame ? ' · 抽帧 ' + r.frame : '') +
+          (r.size ? ' · ' + (r.size / 1048576).toFixed(2) + ' MB' : ''));
+      } catch (e) {
+        setSt(1, '失败：' + (e && e.message ? e.message : e));
+      } finally {
+        busy1 = false;
+        btn.disabled = false;
+        btn.textContent = '导出';
+      }
+    });
+
+    $('#go2').addEventListener('click', async () => {
+      if (busy2) return;
+      busy2 = true;
+      const btn = $('#go2');
+      btn.disabled = true;
+      btn.textContent = '处理中…';
+      try {
+        const r = await exportChat(fmt2, {
+          scope: scope2,
+          from: scope2 === 'custom' && cf.value ? new Date(cf.value).getTime() : 0,
+          to: scope2 === 'custom' && ct.value ? new Date(ct.value).getTime() : null
+        }, (m) => setSt(2, m));
+        setSt(2, '已导出：' + r.name + '\n记到 ' + r.total + ' 条 · 命中 ' + r.n + ' 段' +
+          (r.size ? ' · ' + (r.size / 1048576).toFixed(2) + ' MB' : ''));
+      } catch (e) {
+        setSt(2, '失败：' + (e && e.message ? e.message : e));
+      } finally {
+        busy2 = false;
+        btn.disabled = false;
+        btn.textContent = '导出';
+      }
+    });
+
+    /* ---------------- 自己接 AI（可选） ---------------- */
+    const AI_KEY = 'i3c_aikey_v1';
+    const aiBase = $('#ai-base'), aiModel = $('#ai-model'), aiKey = $('#ai-key');
+    const aiGo = $('#ai-go'), aiOut = $('#ai-out'), aiSt = $('#ai-st');
+    const aiCfg = p0.ai || {};
+    aiBase.value = aiCfg.base || '';
+    aiModel.value = aiCfg.model || '';
+    try { aiKey.value = STORE.get(AI_KEY, '') || ''; } catch (e) {}
+    const saveAI = () => setPref({ ai: { base: aiBase.value.trim(), model: aiModel.value.trim() } });
+    [aiBase, aiModel].forEach((x) => x.addEventListener('change', saveAI));
+    aiKey.addEventListener('change', () => {
+      try { STORE.set(AI_KEY, aiKey.value.trim()); } catch (e) {}
+    });
+
+    const AI_SYS = '你是 Minecraft 服务器情报分析助手。用户会给你一份服务器里筛出来的情报列表（帖子 + 聊天）。' +
+      '请按「值不值得专门跑一趟」排序，逐条说明理由：物资价值、是否可能已被掏空、距离/风险、建议带什么。' +
+      '坐标必须原样照抄，不许编造或推算；信息不足就写「需人工确认」。中文回答，控制在 15 行以内。';
+
+    const aiText = () => {
+      const rows = []
+        .concat(chan.map((x) => ({ ...x, kind: '帖子' })))
+        .concat(live.filter((x) => x.src === 'chat').map((x) => ({ ...x, kind: '聊天' })))
+        .sort((a, b) => b.ts - a.ts)
+        .slice(0, 40);
+      return rows.map((x, i) => {
+        const d = tshort(x.ts);
+        const c = x.coords && x.coords.length
+          ? x.coords.map((y) => numStr(y[0]) + ',' + numStr(y[1])).join(' / ') : '无';
+        return [i + 1, x.kind, x.name || '匿名', d, x.score, c,
+          String(x.text || '').replace(/\s+/g, ' ').slice(0, 200)].join(' | ');
+      }).join('\n');
+    };
+
+    const gmPost = (url, headers, data, ms) => new Promise((res, rej) => {
+      GM_xmlhttpRequest({
+        method: 'POST', url, headers, data, timeout: ms || 90000,
+        onload: (r) => res({ status: r.status, text: r.responseText || '' }),
+        onerror: () => rej(new Error('请求未发出（地址错误、被墙或被挡）')),
+        ontimeout: () => rej(new Error('超时'))
+      });
+    });
+
+    const callAI = async () => {
+      const base = aiBase.value.trim().replace(/\/+$/, '');
+      const model = aiModel.value.trim();
+      if (!base || !model) throw new Error('请先填写接口地址和模型名');
+      const txt = aiText();
+      if (!txt) throw new Error('列表为空');
+      const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions';
+      const headers = { 'content-type': 'application/json' };
+      const key = aiKey.value.trim();
+      if (key) headers.authorization = 'Bearer ' + key;
+      const body = JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: AI_SYS },
+          { role: 'user', content: '以下是当前的情报列表：\n' + txt }
+        ],
+        temperature: 0.3,
+        stream: false
+      });
+      let r;
+      if (HAS_GM) {
+        r = await gmPost(url, headers, body, 90000);
+      } else {
+        const resp = await fetch(url, { method: 'POST', headers, body });
+        r = { status: resp.status, text: await resp.text() };
+      }
+      let js = null;
+      try { js = JSON.parse(r.text); } catch (e) {}
+      if (r.status < 200 || r.status >= 300) {
+        const msg = (js && js.error && (js.error.message || js.error)) ||
+          String(r.text || '').slice(0, 160) || ('HTTP ' + r.status);
+        throw new Error('接口回 ' + r.status + '：' + msg);
+      }
+      const out = js && js.choices && js.choices[0] &&
+        js.choices[0].message && js.choices[0].message.content;
+      if (!out) throw new Error('未拿到内容：' + String(r.text || '').slice(0, 160));
+      return String(out).trim();
+    };
+
+    aiGo.addEventListener('click', async () => {
+      if (aiGo.disabled) return;
+      aiGo.disabled = true;
+      aiOut.style.display = 'none';
+      aiSt.textContent = '问 AI 中，等它回…';
+      try {
+        const txt = await callAI();
+        aiOut.textContent = txt;
+        aiOut.style.display = 'block';
+        aiSt.textContent = '点结果可复制';
+      } catch (e) {
+        const m = e && e.message ? e.message : String(e);
+        aiSt.textContent = '失败：' + m +
+          (/fetch|Failed|NetworkError|跨域|CORS/i.test(m) && !HAS_GM
+            ? '（书签版受跨域限制，换用油猴版或填写一个允许跨域的地址）' : '');
+      } finally {
+        aiGo.disabled = false;
+      }
+    });
+
+    aiOut.addEventListener('click', () => {
+      const t = aiOut.textContent;
+      if (!t) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(t).then(() => { aiSt.textContent = '已复制到剪贴板'; }, () => {});
+      }
+    });
+
+    /* ---------------- 起跑 ---------------- */
+    chanBoot();
+    liveBoot();
+    paintChan();
+    paintChat();
+    if (p0.live !== false) liveStart();
+    liveUiState();
+    setSt(1, liveOn ? '' : '已暂停');
+    setSt(2, '');
+
+    // 调试入口（加 ?i3cdebug=1 才暴露，供自动化测试与排错）
+    if (DEBUG) {
+      window.__i3c = {
+        VER, CFG, cap, chan, chanEnd, chanMore, chanAddFeeds, chanBoot,
+        pref, setPref, chatStore, chatStart, chatStop, chatSegments, chatFlush, cleanMCText,
+        live, liveBoot, livePush, liveJudge, liveRender: paintChat,
+        chanRender: paintChan, pollBoards, liveStart, liveStop, syncStream,
+        callAI, aiText, exportChan, exportChat, zipBlob, docxBlob, paintChanNow: paintChan
+      };
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initUI);
+  } else {
+    initUI();
+  }
+  // 关页/切后台前把攒着的聊天落盘，别丢
+  window.addEventListener('pagehide', () => { try { chatFlush(); } catch (e) {} });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { try { chatFlush(); } catch (e) {} }
+  });
+})();

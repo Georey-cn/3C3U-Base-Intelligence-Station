@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3C3U 基地情报站 · 安装</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:0 20px 60px;background:#f4f6f9;color:#1c2430;
+       font:15px/1.7 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+  .wrap{max-width:720px;margin:0 auto}
+  header{padding:46px 0 24px;text-align:center}
+  h1{margin:0;font-size:30px;letter-spacing:.5px;color:#14304f}
+  .sub{margin-top:6px;font-size:12.5px;letter-spacing:1.6px;color:#8a97a6;text-transform:uppercase}
+  .lede{margin:22px auto 0;max-width:600px;color:#4a5765;font-size:14.5px}
+  .card{background:#fff;border:1px solid #e2e7ee;border-radius:14px;padding:24px;
+        box-shadow:0 3px 14px rgba(20,48,79,.05);margin-top:26px}
+  .card h2{margin:0 0 4px;font-size:17px;color:#14304f}
+  .meta{font-size:12px;color:#8a97a6;margin-bottom:14px}
+  .drag{display:block;text-align:center;text-decoration:none;padding:15px 0;border-radius:10px;
+        background:#1a4d8f;color:#fff;font-weight:700;font-size:16px;cursor:grab;
+        border:1px dashed rgba(255,255,255,.5)}
+  .drag:active{cursor:grabbing}
+  ul{margin:14px 0 0;padding-left:18px;font-size:13.5px;color:#4a5765}
+  li{margin:5px 0}
+  code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .steps h2{margin:0 0 12px;font-size:17px;color:#14304f}
+  .steps ol{margin:0;padding-left:20px;font-size:14px;color:#3a4756}
+  .steps ol li{margin:8px 0}
+  .warn{background:#fff8e8;border:1px solid #f0dca8;border-radius:12px;padding:16px 18px;margin-top:20px;
+        font-size:13.5px;color:#6b5426}
+  .warn b{color:#8a6412}
+  .alt{margin-top:20px;font-size:13.5px;color:#4a5765}
+  footer{margin-top:26px;font-size:12.5px;color:#93a0ae;text-align:center;line-height:1.9}
+  textarea{width:100%;height:74px;margin-top:10px;border:1px solid #dce2ea;border-radius:8px;
+           padding:8px;font:12px/1.5 Consolas,monospace;color:#5b6775;resize:vertical}
+  .copy{margin-top:8px;border:0;background:#eef1f5;color:#41505f;border-radius:8px;
+        padding:8px 14px;font-size:13px;cursor:pointer;font-weight:600}
+  .copy:hover{background:#e3e8ef}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>3C3U 基地情报站</h1>
+    <div class="sub">3C3U Base Intelligence Station</div>
+    <p class="lede">
+      在 QQ 频道 <b>3C3U | 禁止广告</b> 页面点一下，右下角就出现一块面板：
+      <b>频道新帖和服务器聊天里冒出坐标、基地、仓库这类情报，立刻列出来给你看</b>，去不去你自己判断。
+      想把这段时间的料存下来，频道那份可以导 PDF / ZIP / 文件夹，聊天那份可以导 PDF / Word / TXT。
+      不需要账号、不需要登录、不上传任何数据。
+    </p>
+  </header>
+
+  <div class="card">
+    <h2>装一个书签就够了</h2>
+    <div class="meta">{{LEN_LOADER}} 字符 / {{SIZE_LOADER}}</div>
+    <a class="drag" href="{{LOADER}}" onclick="return false">把这块拖到书签栏</a>
+    <ul>
+      <li>书签里只放一句"取件指令"，代码从 CDN 取，<b>自动更新</b>，你不用管版本</li>
+      <li>首次点击约 1 秒载入，之后走本地缓存，瞬间打开；CDN 挂了也能用缓存跑</li>
+      <li>要升级只改仓库，你什么都不用做</li>
+    </ul>
+  </div>
+
+  <div class="card steps">
+    <h2>装法（三步）</h2>
+    <ol>
+      <li>把浏览器书签栏显示出来：<code>Ctrl + Shift + B</code></li>
+      <li>按住上面那块蓝色按钮，拖到书签栏上松手 —— 书签就建好了</li>
+      <li>打开 <code>https://pd.qq.com/g/Minecraft3c3u</code>，点刚建的书签，右下角出现<b>深色面板</b>，
+          频道和聊天两块默认都在跑，有情报自己会冒出来</li>
+    </ol>
+    <p style="margin:14px 0 0;font-size:13px;color:#8a97a6">
+      拖不动？点下面的"复制"，再手动新建一个书签，名字随便写，网址粘贴进去。
+    </p>
+    <textarea readonly onclick="this.select()">{{LOADER_TEXT}}</textarea>
+    <button class="copy" onclick="var t=this.previousElementSibling;t.select();document.execCommand('copy');this.textContent='已复制'">复制书签代码</button>
+  </div>
+
+  <p class="alt">
+    装了 Tampermonkey / Violentmonkey？也可以直接装油猴版
+    <a href="3c3u.user.js">dist/3c3u.user.js</a>（{{SIZE_US}}）——
+    和书签版是同一份源码编译出来的，只是装法不同。差别：油猴版能勾「视频抽帧」，
+    ZIP / 文件夹里也能把截图带上；书签版拿不到视频字节、跨域图也大多取不到（文字照常）。
+    另外面板底下留了一块<b>自己接 AI</b>，填接口地址 / 模型名 / key 就能让模型分析当前列表，
+    那块油猴版最稳（书签版会被跨域拦）。
+  </p>
+
+  <div class="warn">
+    <b>用之前要知道的几件事</b>
+    <ul>
+      <li>必须<b>先打开频道页面</b>再点书签。脚本靠频道页自己发出的接口请求来取通行头，在别的页面点会提示你。</li>
+      <li><b>两块默认都在跑</b>：频道新帖每 90 秒查一次，服务器聊天是实时的，命中就列出来；
+          不想看就点顶栏的「暂停」。</li>
+      <li>频道那栏可以<b>往上翻</b>看更早的情报，翻到底会显示「这里已经到头了」。
+          聊天没有历史（那个站没有历史接口），只能边看边记攒。</li>
+      <li>导出落在你的下载目录，文件名形如 <code>3C3U情报_20261220_1530.pdf</code>；
+          导<b>文件夹</b>会让你先挑一个目录，直接写进去，不用解压。</li>
+    </ul>
+  </div>
+
+  <footer>
+    版本 v{{VER}} · 仓库 <code>{{SLUG}}</code> · 脚本地址 <code>{{CDN}}</code><br>
+    本项目与腾讯、QQ 频道官方无关，只是读取公开帖子的本地小工具。仅供学习交流，请遵守频道规则与相关协议。
+  </footer>
+
+</div>
+</body>
+</html>

@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -101,35 +101,42 @@ def check(src):
 
 
 def build_loader():
-    """书签：只放取件指令。四个源并发取，每个 6 秒超时（raw.githubusercontent
-    在某些网络上是「不报错也不返回」，串行会被它卡死），取回 @version 最大的一份。"""
-    user, repo = SLUG.split("/", 1)
-    urls = ",".join("'" + h.format(slug=SLUG, user=user, repo=repo) + "'"
-                    for h in LOADER_SOURCES)
-    js = (
-        "javascript:(function(){"
-        "if(location.hostname!=='pd.qq.com'){alert('请先打开 QQ 频道页面 pd.qq.com，再点击该书签。');return}"
-        "if(window.__i3c_on){alert('面板已经在页面上了；如果没看到，请刷新页面后再点一次。');return}"
-        "window.__i3c_on=1;"
-        "var K='i3c_src_v2',U=[" + urls + "],c=localStorage.getItem(K);"
-        "function ver(t){var m=/@version\\s+([0-9.]+)/.exec(t);return m?m[1]:'0'}"
-        "function gt(p,q){p=p.split('.');q=q.split('.');"
-        "for(var j=0;j<3;j++){var x=+p[j]||0,y=+q[j]||0;if(x!==y)return x>y}return false}"
-        "function go(t){try{(0,eval)(t)}catch(e){window.__i3c_on=0;alert('3C3U 脚本执行失败：'+(e&&e.message||e))}}"
-        "function get(u){return new Promise(function(res){"
-        "var a=new AbortController(),t=setTimeout(function(){a.abort();res('')},6000);"
-        "fetch(u,{cache:'no-store',signal:a.signal}).then(function(r){clearTimeout(t);"
-        "return r.ok?r.text():''}).then(function(x){clearTimeout(t);res(x||'')})"
-        ".catch(function(){clearTimeout(t);res('')})})}"
-        "if(c)go(c);"
-        "Promise.all(U.map(function(u){return get(u)})).then(function(rs){"
-        "var b='',bv='';rs.forEach(function(t){if(!t)return;var v=ver(t);"
-        "if(!b||gt(v,bv)){b=t;bv=v}});"
-        "if(!b){if(!c){window.__i3c_on=0;alert('脚本加载失败，请检查网络后重试。')}return}"
-        "localStorage.setItem(K,b);if(!c)go(b)})"
-        "})()"
+    """书签：谁先回话就先比版本，线上比缓存新就直接跑线上，否则跑缓存。
+    这样子「点一次书签仍跑旧版」不会再出现，日常也不用等满 6 秒。"""
+    user, repo = SLUG.split("/")
+    urls = ",".join(
+        "'" + u.format(user=user, repo=repo, slug=SLUG) + "'" for u in LOADER_SOURCES
     )
-    return js
+    js = r"""
+(function(){
+  if(location.hostname!=='pd.qq.com'){alert('请先打开 QQ 频道页面 pd.qq.com，再点击该书签。');return}
+  if(window.__i3c_on){alert('面板已经在页面上了；如果没看到，请刷新页面后再点一次。');return}
+  window.__i3c_on=1;
+  var K='i3c_src_v2',U=[__URLS__],c=localStorage.getItem(K);
+  function ver(t){var m=/@version\s+([0-9.]+)/.exec(t);return m?m[1]:'0'}
+  function gt(p,q){p=p.split('.');q=q.split('.');for(var j=0;j<3;j++){var x=+p[j]||0,y=+q[j]||0;if(x!==y)return x>y}return false}
+  var ran=false,done=false,b='',bv='0';
+  function go(t){if(ran)return;ran=true;
+    try{(0,eval)(t)}catch(e){window.__i3c_on=0;alert('3C3U 脚本执行失败：'+(e&&e.message||e))}}
+  function decide(){if(done)return;done=true;
+    if(!b){if(c)go(c);else{window.__i3c_on=0;alert('脚本加载失败，请检查网络后重试。')}return}
+    if(!c||gt(bv,ver(c)))go(b);else go(c)}
+  function got(t){if(!t)return;var v=ver(t);
+    if(!b||gt(v,bv)){b=t;bv=v;localStorage.setItem(K,t)}
+    if(!done)decide()}
+  function get(u){return new Promise(function(res){
+    var a=new AbortController(),t=setTimeout(function(){a.abort();res('')},6000);
+    fetch(u,{cache:'no-store',signal:a.signal})
+      .then(function(r){clearTimeout(t);return r.ok?r.text():''})
+      .then(function(x){clearTimeout(t);res(x||'')})
+      .catch(function(){clearTimeout(t);res('')})})}
+  var fin=0;
+  U.forEach(function(u){get(u).then(function(t){got(t);if(++fin>=U.length)decide()})});
+})()
+"""
+    js = " ".join(js.split())  # 压成一行，书签里不能有换行
+    js = js.replace("__URLS__", urls)
+    return "javascript:" + js
 
 
 def build_install(loader, sizes):

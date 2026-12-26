@@ -2005,8 +2005,10 @@
       return it;
     };
 
+    let chanInit = false;
     const paintChan = (anchor) => {
       const h0 = feed1.scrollHeight, t0 = feed1.scrollTop;
+      const atBottom = h0 - t0 - feed1.clientHeight < 24;   // 原本就贴在底部（看最新）
       feed1.textContent = '';
       const oldTs = chan.length ? chan[chan.length - 1].ts : 0;
       const stat = (chanPageN ? ' · 页面 ' + chanPageN + ' 条' : '') +
@@ -2022,11 +2024,20 @@
       if (!chan.length) {
         feed1.appendChild(el('div', 'empty', '还没筛到有价值的帖子。\n新帖一到就自动出现在这里。'));
       } else {
-        chan.forEach((x) => feed1.appendChild(cardPost(x)));
+        // 时间从旧到新：最上面最旧，越往下越新；往上滑＝加载更旧的
+        chan.slice().reverse().forEach((x) => feed1.appendChild(cardPost(x)));
       }
-      if (anchor) {
-        // 本来就在顶部（看最新）就别把它顶下去；翻历史时才按增量补回原位置
-        feed1.scrollTop = t0 < 10 ? 0 : (feed1.scrollHeight - h0 + t0);
+      if (!chanInit) {
+        chanInit = true;
+        feed1.scrollTop = feed1.scrollHeight;       // 第一次画：直接停在最新那条
+      } else if (anchor) {
+        if (t0 < 10) {
+          feed1.scrollTop = 0;                          // 本来就贴在顶部：停在顶上，接着往上翻
+        } else if (atBottom) {
+          feed1.scrollTop = feed1.scrollHeight;         // 本来就贴在底部：继续跟着最新
+        } else {
+          feed1.scrollTop = feed1.scrollHeight - h0 + t0;   // 在中间：位置不动，补回新增高度
+        }
       }
       $('#c1st').textContent = '频道 · ' + chan.length + ' 条';
     };

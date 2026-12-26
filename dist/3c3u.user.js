@@ -2,7 +2,7 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.0
+// @version      0.8.2
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.0';
+  const VER = '0.8.2';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -2026,8 +2026,10 @@
       return it;
     };
 
+    let chanInit = false;
     const paintChan = (anchor) => {
       const h0 = feed1.scrollHeight, t0 = feed1.scrollTop;
+      const atBottom = h0 - t0 - feed1.clientHeight < 24;   // 原本就贴在底部（看最新）
       feed1.textContent = '';
       const oldTs = chan.length ? chan[chan.length - 1].ts : 0;
       const stat = (chanPageN ? ' · 页面 ' + chanPageN + ' 条' : '') +
@@ -2043,11 +2045,20 @@
       if (!chan.length) {
         feed1.appendChild(el('div', 'empty', '还没筛到有价值的帖子。\n新帖一到就自动出现在这里。'));
       } else {
-        chan.forEach((x) => feed1.appendChild(cardPost(x)));
+        // 时间从旧到新：最上面最旧，越往下越新；往上滑＝加载更旧的
+        chan.slice().reverse().forEach((x) => feed1.appendChild(cardPost(x)));
       }
-      if (anchor) {
-        // 本来就在顶部（看最新）就别把它顶下去；翻历史时才按增量补回原位置
-        feed1.scrollTop = t0 < 10 ? 0 : (feed1.scrollHeight - h0 + t0);
+      if (!chanInit) {
+        chanInit = true;
+        feed1.scrollTop = feed1.scrollHeight;       // 第一次画：直接停在最新那条
+      } else if (anchor) {
+        if (t0 < 10) {
+          feed1.scrollTop = 0;                          // 本来就贴在顶部：停在顶上，接着往上翻
+        } else if (atBottom) {
+          feed1.scrollTop = feed1.scrollHeight;         // 本来就贴在底部：继续跟着最新
+        } else {
+          feed1.scrollTop = feed1.scrollHeight - h0 + t0;   // 在中间：位置不动，补回新增高度
+        }
       }
       $('#c1st').textContent = '频道 · ' + chan.length + ' 条';
     };

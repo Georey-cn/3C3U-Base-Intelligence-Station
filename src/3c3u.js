@@ -1261,9 +1261,11 @@
   /* ===================== 频道实时列表（可往上翻历史） ===================== */
 
   const CHAN_KEY = 'i3c_chan_v1';
+  const KILL_KEY = 'i3c_kill_v1';    // 手动删掉的单条：记在这里，以后再翻到也不收
   const CHAN_MAX = 400;
   const chan = [];
   const chanSeen = new Set();
+  const chanKill = new Set();
   let chanPageN = 0;                // 页面已加载到第几条（状态行用，不是去重集合）
   let chanDry = 0;                  // 连续翻了几次没碰到新命中
   let chanEnd = false;
@@ -1277,8 +1279,22 @@
       d.forEach((x) => { if (x && x.key) { chan.push(x); chanSeen.add(x.key); } });
       if (chan.length > CHAN_MAX) chan.splice(CHAN_MAX);
     }
+    const k = STORE.get(KILL_KEY, null);
+    if (Array.isArray(k)) k.forEach((x) => { if (x) chanKill.add(String(x)); });
   }
   function chanSave() { try { STORE.set(CHAN_KEY, chan.slice(0, CHAN_MAX)); } catch (e) {} }
+  function chanKillSave() {
+    const a = Array.from(chanKill);
+    try { STORE.set(KILL_KEY, a.length > 1500 ? a.slice(-1500) : a); } catch (e) {}
+  }
+  // 删掉单条：从列表拿掉、记进黑名单，之后再翻到同一条也不收
+  function chanDel(key) {
+    if (!key) return;
+    chanKill.add(key);
+    for (let i = chan.length - 1; i >= 0; i--) if (chan[i].key === key) chan.splice(i, 1);
+    chanKillSave();
+    chanSave();
+  }
 
   // 一页 feed → 过线的进列表（新→旧），返回新增条数
   function chanAddFeeds(feeds) {
@@ -1287,7 +1303,7 @@
       const id = String(f.id || '');
       if (!id) return;
       const key = 'p' + id;
-      if (chanSeen.has(key)) return;
+      if (chanSeen.has(key) || chanKill.has(key)) return;
       chanSeen.add(key);
       const text = feedText(f);
       const judge = liveJudge(text, false);
@@ -1726,6 +1742,9 @@
         .top.blank{padding:8px 0 10px;line-height:1.6;color:#5c5f66}
         .it{background:#191a1d;border:1px solid #26272b;border-radius:9px;padding:7px 8px;margin-bottom:6px}
         .ih{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#8d9096}
+        .ih .dl{margin-left:auto;color:#4d5057;font-size:13px;line-height:1;padding:0 2px;
+                cursor:pointer;user-select:none}
+        .ih .dl:hover{color:#e05a5a}
         .ih b{font-size:12px;color:#e9e9ea;font-weight:600;max-width:136px;overflow:hidden;
               text-overflow:ellipsis;white-space:nowrap}
         .ih .tm{margin-left:auto;flex:0 0 auto}
@@ -2005,6 +2024,14 @@
       h.appendChild(el('b', '', x.name || '匿名'));
       h.appendChild(el('span', 'tm', tshort(x.ts)));
       h.appendChild(el('span', 'sc', String(x.score)));
+      const dl = el('span', 'dl', '×');
+      dl.title = '删除这条（以后翻到也不收）';
+      dl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        chanDel(x.key);
+        paintChan(false);
+      });
+      h.appendChild(dl);
       it.appendChild(h);
       it.appendChild(el('div', 'tx', x.text || ''));
       if (x.thumb || x.nVid) {

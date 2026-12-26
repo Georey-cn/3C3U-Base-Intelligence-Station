@@ -2,7 +2,7 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.6
+// @version      0.8.7
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.6';
+  const VER = '0.8.7';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -1293,6 +1293,7 @@
   let chanLoading = false;
   let chanBusyAt = 0;               // 最近一次真正在翻的时刻，给卡死看门狗用
   let chanUi = null;               // 有新帖时通知面板
+  let chanTick = null;             // 翻页途中的轻量重绘（节流后调用）
 
   function chanBoot() {
     const d = STORE.get(CHAN_KEY, null);
@@ -1374,7 +1375,7 @@
     if (!bootstrap(say)) return 0;
     chanLoading = true;
     chanBusyAt = Date.now();
-    let added = 0, fails = 0, stalls = 0, pages = 0, finTries = 0;
+    let added = 0, fails = 0, stalls = 0, pages = 0, finTries = 0, lastPaint = 0;
     try {
       while (liveOn) {
         if (pages > 500) break;                 // 纯防失控，正常翻不到这里
@@ -1385,6 +1386,11 @@
         const n = chanAddFeeds(r.items);
         added += n;
         chanPageN = r.n;
+        // 一边翻一边把新筛到的画出来，别等这一轮跑完才显示
+        if (n && chanTick && Date.now() - lastPaint > 700) {
+          lastPaint = Date.now();
+          try { chanTick(); } catch (err) {}
+        }
         dbgPush({ t: Date.now(), k: "more", got: r.n, add: n, grew: r.grew, fin: r.fin, sc: r.sc, tries: r.tries });
         if (r.grew) { fails = 0; stalls = 0; finTries = 0; }
         if (r.fin && !r.grew) {
@@ -2292,6 +2298,8 @@
       }
     };
     liveUiChat = () => { paintChat(); };
+    // 翻页途中只重画频道列表（不碰未读角标），让结果边翻边出现
+    chanTick = () => paintChan(true);
 
     // 清空频道这栏已经筛好的记录（连本地缓存一起删，刷新不会再冒出来）
     $('#c1clr').addEventListener('click', (e) => {

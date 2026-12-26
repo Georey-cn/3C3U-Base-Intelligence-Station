@@ -1272,6 +1272,7 @@
   let chanLoading = false;
   let chanBusyAt = 0;               // 最近一次真正在翻的时刻，给卡死看门狗用
   let chanUi = null;               // 有新帖时通知面板
+  let chanTick = null;             // 翻页途中的轻量重绘（节流后调用）
 
   function chanBoot() {
     const d = STORE.get(CHAN_KEY, null);
@@ -1353,7 +1354,7 @@
     if (!bootstrap(say)) return 0;
     chanLoading = true;
     chanBusyAt = Date.now();
-    let added = 0, fails = 0, stalls = 0, pages = 0, finTries = 0;
+    let added = 0, fails = 0, stalls = 0, pages = 0, finTries = 0, lastPaint = 0;
     try {
       while (liveOn) {
         if (pages > 500) break;                 // 纯防失控，正常翻不到这里
@@ -1364,6 +1365,11 @@
         const n = chanAddFeeds(r.items);
         added += n;
         chanPageN = r.n;
+        // 一边翻一边把新筛到的画出来，别等这一轮跑完才显示
+        if (n && chanTick && Date.now() - lastPaint > 700) {
+          lastPaint = Date.now();
+          try { chanTick(); } catch (err) {}
+        }
         dbgPush({ t: Date.now(), k: "more", got: r.n, add: n, grew: r.grew, fin: r.fin, sc: r.sc, tries: r.tries });
         if (r.grew) { fails = 0; stalls = 0; finTries = 0; }
         if (r.fin && !r.grew) {
@@ -2271,6 +2277,8 @@
       }
     };
     liveUiChat = () => { paintChat(); };
+    // 翻页途中只重画频道列表（不碰未读角标），让结果边翻边出现
+    chanTick = () => paintChan(true);
 
     // 清空频道这栏已经筛好的记录（连本地缓存一起删，刷新不会再冒出来）
     $('#c1clr').addEventListener('click', (e) => {

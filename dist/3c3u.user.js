@@ -2,7 +2,7 @@
 // @name         3C3U 基地情报站 · 实时筛情报
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.6.6
+// @version      0.7.0
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.6.6';
+  const VER = '0.7.0';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -55,7 +55,7 @@
     chatThreshold: 4,  // 聊天更短更口语，线放低一点（"古城"这种单词 3 分不放过）
     maxPosts: 20,      // 一个包里最多几条
     maxImgs: 4,        // 每条最多带几张图
-    maxPages: 80,      // 每个板块最多翻几页，防死循环
+    maxPages: 80,      // 一次最多往下翻几页，防死循环
     video: {
       frames: 3,       // 每条视频抽几帧
       maxMB: 20,       // 单条视频下载上限，超了只留链接
@@ -92,138 +92,84 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  /* ====================== 抓接口用的鉴权头 ====================== */
-  // 接口要求 x-oidb 头，它是页面 JS 现算的，自己没有算法。
-  // 所以做法是：劫持页面自己的 fetch / XHR，把它发出的那次请求整包记下来。
+  /* ====================== 从页面里拿帖子 ====================== */
+  /*
+    频道的帖子接口要一枚页面现算的鉴权头，自己算不出来，脚本注入又比页面晚，
+    抓不到页面自己那次请求。所以换个思路：不直接调接口，而是「推页面自己去翻」——
+    往下滚一点，页面就会自己拉下一页（带着它自己的鉴权），
+    拉回来的东西全在 Pinia 的 mainFeedsStore.items 里，我们读它就行。
+  */
 
-  const cap = { url: '', headers: {}, ok: false };
+  const unwrap = (v) => (v && typeof v === "object" && ("_rawValue" in v || "_value" in v))
+    ? (v._rawValue || v._value) : v;
 
-  function recordReq(url, headers) {
-    if (cap.ok || !url || url.indexOf('GetChannelTimelineFeeds') < 0) return;
-    cap.url = url;
-    cap.headers = headers || {};
-    cap.ok = true;
-  }
-
-  function headerObject(h) {
-    const out = {};
+  function piniaFeed() {
     try {
-      if (!h) return out;
-      if (typeof h.forEach === 'function') h.forEach((v, k) => { out[String(k).toLowerCase()] = v; });
-      else Object.keys(h).forEach((k) => { out[String(k).toLowerCase()] = h[k]; });
-    } catch (e) {}
-    return out;
+      const el = document.querySelector("#__nuxt") || document.querySelector("#app") || document.body;
+      const app = el && el.__vue_app__;
+      const pinia = app && app.config && app.config.globalProperties
+        && app.config.globalProperties.$pinia;
+      if (!pinia || !pinia.state) return null;
+      const store = unwrap(pinia.state.value.mainFeedsStore);
+      if (!store) return null;
+      return {
+        items: unwrap(store.items) || [],
+        isFinish: !!unwrap(store.isFinish),
+        requesting: !!unwrap(store.isRequesting)
+      };
+    } catch (e) { return null; }
   }
 
-  // fetch 钩子
-  const origFetch = window.fetch;
-  if (typeof origFetch === 'function') {
-    window.fetch = function (input, init) {
-      try {
-        const url = typeof input === 'string' ? input : (input && input.url) || '';
-        if (!cap.ok && url.indexOf('GetChannelTimelineFeeds') >= 0) {
-          const hs = (init && init.headers) || (input && input.headers);
-          recordReq(url, headerObject(hs));
-        }
-      } catch (e) {}
-      return origFetch.apply(this, arguments);
-    };
-  }
-
-  // XHR 钩子（页面若走 axios 之类也兜住）
-  try {
-    const X = window.XMLHttpRequest;
-    if (X && X.prototype) {
-      const open = X.prototype.open;
-      const setH = X.prototype.setRequestHeader;
-      const send = X.prototype.send;
-      X.prototype.open = function (m, u) {
-        this.__i3cUrl = u;
-        this.__i3cH = {};
-        return open.apply(this, arguments);
-      };
-      X.prototype.setRequestHeader = function (k, v) {
-        try { if (this.__i3cH) this.__i3cH[String(k).toLowerCase()] = v; } catch (e) {}
-        return setH.apply(this, arguments);
-      };
-      X.prototype.send = function () {
-        try { recordReq(this.__i3cUrl, this.__i3cH); } catch (e) {}
-        return send.apply(this, arguments);
-      };
-    }
-  } catch (e) {}
-
-  // 没有任何请求时，往下滚一小步把它逼出来（滚完把页面和内层列表都放回原位）
-  function scrollers() {
-    const out = [];
+  // 帖子列表那个滚动容器（Vue 虚拟列表）
+  function pageScroller() {
+    let best = null;
     try {
-      document.querySelectorAll('div,main,section').forEach((e) => {
+      document.querySelectorAll("div,main,section").forEach((e) => {
         try {
           const st = getComputedStyle(e);
-          if ((st.overflowY === 'auto' || st.overflowY === 'scroll') &&
-              e.scrollHeight > e.clientHeight + 100) out.push(e);
+          if ((st.overflowY === "auto" || st.overflowY === "scroll") &&
+              e.scrollHeight > e.clientHeight + 60) {
+            if (!best || e.scrollHeight > best.scrollHeight) best = e;
+          }
         } catch (err) {}
       });
     } catch (e) {}
-    return out;
+    return best;
   }
 
-  // "全部"这一栏不会发翻页接口，只有具体板块才会。
-  // 所以在"全部"页面点书签时，先替用户点到板块 tab，接口就出来了（SPA 内切，不刷新页面）
-  function openBoard(skip) {
-    const cands = [];
-    CFG.boards.forEach((b) => {
-      document.querySelectorAll('span,a,div,li,button').forEach((n) => {
-        if (n.children.length) return;
-        if ((n.textContent || '').trim() !== b.name) return;
-        if (!n.offsetParent) return;              // 不可见的先不算
-        cands.push(n);
-      });
-    });
-    for (const n of cands) {
-      const name = n.textContent.trim();
-      if (skip.indexOf(name) >= 0) continue;
-      try { n.click(); return name; } catch (e) {}
-    }
-    return '';
-  }
-
-  async function bootstrap(log) {
-    if (cap.ok) return true;
-    const savedWin = window.scrollY;
-    const saved = scrollers().map((e) => [e, e.scrollTop]);
-    const tried = [];
-
-    // 最多三轮：切板块 → 滚几下。切板块是异步渲染，一轮容易赶不上
-    for (let round = 0; round < 3 && !cap.ok; round++) {
-      if (!/[?&]subc=/.test(location.search)) {
-        const b = openBoard(tried);
-        if (b) { tried.push(b); log('切到「' + b + '」板块…'); await sleep(1300); }
+  // 推页面往下翻一页，等它把新帖子塞进状态，再原样滚回去
+  async function pullOlder() {
+    const sc = pageScroller();
+    const st0 = piniaFeed();
+    const n0 = st0 ? st0.items.length : -1;
+    const keep = sc ? sc.scrollTop : 0;
+    const startY = window.scrollY;
+    let grew = false;
+    for (let i = 0; i < 8; i++) {
+      if (sc) {
+        sc.scrollTop = sc.scrollHeight;
+        try { sc.dispatchEvent(new WheelEvent("wheel", { deltaY: 1600, bubbles: true, cancelable: true })); } catch (e) {}
+      } else {
+        try { window.scrollBy(0, 900); } catch (e) {}
       }
-      for (let i = 0; i < 4 && !cap.ok; i++) {
-        try {
-          window.scrollBy(0, 700);
-          scrollers().forEach((e) => {
-            try { e.scrollTop = Math.min(e.scrollTop + 700, e.scrollHeight); } catch (err) {}
-          });
-        } catch (e) {}
-        await sleep(700);
-      }
+      await sleep(800);
+      const st = piniaFeed();
+      if (st && (n0 < 0 ? st.items.length > 0 : st.items.length > n0)) { grew = true; break; }
     }
-    // 复位：先列表，再页面
-    saved.forEach(([e, top]) => { try { e.scrollTop = top; } catch (err) {} });
-    try { window.scrollTo(0, savedWin); } catch (e) {}
-    return cap.ok;
+    if (sc) { try { sc.scrollTop = keep; } catch (e) {} }
+    try { window.scrollTo(0, startY); } catch (e) {}
+    const st = piniaFeed();
+    return { items: st ? st.items : [], grew, fin: !!(st && st.isFinish) };
   }
 
-  const HEADER_WHITELIST = ['content-type', 'accept', 'accept-language', 'x-oidb', 'x-qq-client-appid', 'traceparent'];
-
-  function apiHeaders() {
-    const h = { 'content-type': 'application/json' };
-    HEADER_WHITELIST.forEach((k) => {
-      if (cap.headers[k]) h[k] = cap.headers[k];
-    });
-    return h;
+  function bootstrap(log) {
+    const st = piniaFeed();
+    if (st && st.items && st.items.length) {
+      chanAddFeeds(st.items);
+      return true;
+    }
+    if (log) log("页面还没把帖子渲染出来，等一下再试");
+    return false;
   }
 
   /* ============================ 打分 ============================ */
@@ -333,89 +279,49 @@
 
   /* ========================= 抓列表 ========================= */
 
-  async function grabBoard(board, fromTs, log) {
+  // 一路推页面往旧翻，翻到早于 fromTs 就停（导出用）
+  async function grabAll(fromTs, log) {
+    const seen = new Set();
     const rows = [];
-    let attch = '';
-    const url0 = cap.url;
-
-    for (let page = 0; page < CFG.maxPages; page++) {
-      const body = {
-        count: 10,
-        from: 7,
-        channelSign: { guild_id: CFG.guild, channel_id: board.id },
-        feedAttchInfo: attch,
-        sortOption: 1,
-        need_top_info: false,
-        render_sticker: true
-      };
-      const url = url0.replace(/(_t=)\d+/, '$1' + Date.now());
-      let json = null;
-      try {
-        const r = await fetch(url, {
-          method: 'POST',
-          credentials: 'include',
-          headers: apiHeaders(),
-          body: JSON.stringify(body)
-        });
-        json = await r.json();
-      } catch (e) {
-        log(board.name + ' 第' + (page + 1) + '页失败：' + e.message);
-        break;
-      }
-      const d = (json && json.data) || {};
-      if (json && json.retcode && json.retcode !== 0) {
-        log(board.name + ' 接口拒绝：' + (json.message || json.retcode));
-        break;
-      }
-      const feeds = d.vecFeed || [];
-      if (!feeds.length) break;
-
+    const take = (items) => {
       let oldest = Infinity;
-      feeds.forEach((f) => {
+      items.forEach((f) => {
         const ts = +(f.createTime || 0);
         if (!ts) return;
         oldest = Math.min(oldest, ts);
+        const id = String(f.id || ts);
+        if (seen.has(id)) return;
+        seen.add(id);
         const text = feedText(f);
         rows.push({
-          id: f.id || String(ts),
-          board: board.name,
+          id,
+          board: ((f.channelInfo || {}).name) || "",
           ts,
           date: new Date(ts * 1000),
-          author: (f.poster || {}).nick || '匿名',
+          author: (f.poster || {}).nick || "匿名",
           text,
           score: scoreText(text),
           coords: findCoords(text),
           images: feedImgCands(f),
           videos: feedVids(f),
-          url: CFG.home + '/post/' + (f.id || '')
+          url: ""
         });
       });
+      return oldest;
+    };
 
-      log(board.name + ' 第' + (page + 1) + ' 页：' + feeds.length + ' 条' +
-        ' · 最早 ' + (isFinite(oldest) ? fmt(new Date(oldest * 1000)) : '未知') +
-        ' · 下一页' + ((d.feedAttchInfo || '') ? '有' : '无') +
-        (d.isFinish ? ' · 已到底' : ''));
+    let oldest = take((piniaFeed() || {}).items || []);
+    log("页面当前 " + rows.length + " 条");
+    for (let page = 0; page < CFG.maxPages; page++) {
       if (oldest * 1000 < fromTs) break;
-      if (d.isFinish) break;
-      attch = d.feedAttchInfo || '';
-      if (!attch) break;
-      await sleep(180);
+      const r = await pullOlder();
+      take(r.items);
+      log("往下翻第 " + (page + 1) + " 次：累计 " + rows.length + " 条" +
+        (isFinite(oldest) ? " · 最早 " + fmt(new Date(oldest * 1000)) : ""));
+      if (r.fin || !r.grew) break;
+      oldest = Math.min(oldest, take(r.items));
     }
-    return rows;
-  }
-
-  async function grabAll(fromTs, log) {
-    const seen = new Set();
-    const all = [];
-    for (const b of CFG.boards) {
-      const rows = await grabBoard(b, fromTs, log);
-      rows.forEach((r) => {
-        if (seen.has(r.id)) return;
-        seen.add(r.id);
-        all.push(r);
-      });
-    }
-    return all.sort((a, b) => a.ts - b.ts);
+    return rows.sort((a, b) => a.ts - b.ts);
   }
 
   /* ========================== 图片处理 ========================== */
@@ -943,55 +849,14 @@
     });
   }
 
-  // 频道没有推送接口，只能隔一会儿拉一次最新一页，比对见过的 id
-  async function pollBoards() {
-    if (!cap.ok) {
-      const ok = await bootstrap(() => {});
-      if (!ok) return 0;
-    }
-    let added = 0;
-    for (const b of CFG.boards) {
-      const url = cap.url.replace(/(_t=)\d+/, '$1' + Date.now());
-      const body = {
-        count: 10,
-        from: 7,
-        channelSign: { guild_id: CFG.guild, channel_id: b.id },
-        feedAttchInfo: '',
-        sortOption: 1,
-        need_top_info: false,
-        render_sticker: true
-      };
-      let json = null;
-      try {
-        const r = await fetch(url, {
-          method: 'POST', credentials: 'include',
-          headers: apiHeaders(), body: JSON.stringify(body)
-        });
-        json = await r.json();
-      } catch (e) { continue; }
-      if (json && json.retcode && json.retcode !== 0) {   // 钥匙过期：下轮重新拿
-        cap.ok = false; cap.url = '';
-        return added;
-      }
-      const d = (json && json.data) || {};
-      const feeds = d.vecFeed || [];
-      // 注意：轮询只负责「最新一页」，绝不能碰 boardCursor，
-      // 否则每次轮询都会把「往上翻」的游标重置回第一页，上滑永远翻到同一批帖子。
-      const n0 = chanAddFeeds(feeds);
-      dbgPush({
-        t: Date.now(), k: 'poll', bd: b.id, n: feeds.length, add: n0,
-        attch: String(d.feedAttchInfo || '').slice(0, 30),
-        fin: !!d.isFinish, rc: json && json.retcode,
-        first: feeds[0] && String(feeds[0].id || '').slice(-8),
-        last: feeds[feeds.length - 1] && String(feeds[feeds.length - 1].id || '').slice(-8)
-      });
-      if (n0) {
-        added += n0;
-        if (chanUi) chanUi(n0);
-      }
-      await sleep(120);
-    }
-    return added;
+  // 频道没有推送接口，隔一会儿把页面当前的帖子列表重读一遍，比对见过的 id
+  function pollBoards() {
+    const st = piniaFeed();
+    if (!st || !st.items.length) return 0;
+    const n0 = chanAddFeeds(st.items);
+    dbgPush({ t: Date.now(), k: "poll", n: st.items.length, add: n0, fin: st.isFinish });
+    if (n0 && chanUi) chanUi(n0);
+    return n0;
   }
 
   // 聊天流：只看 chatOn，不再跟频道监听绑在一起
@@ -1131,7 +996,7 @@
     ].filter(Boolean).join(' + ');
     doc.text('信息源：' + srcLine, { size: 24, color: '#555555' });
     if (res.sources.qq) {
-      doc.text('抓取板块：日常讨论 / 建造者 / 教程科普（匿名可读范围）', { size: 24, color: '#555555' });
+      doc.text('抓取范围：频道全部可见帖子（按分数挑选）', { size: 24, color: '#555555' });
     }
     doc.gap(8);
     const statLine = [];
@@ -1324,11 +1189,8 @@
   const CHAN_MAX = 400;
   const chan = [];
   const chanSeen = new Set();
-  const boardCursor = {};          // board.id → 第一页的 feedAttchInfo
+  let chanDry = 0;                  // 连续翻了几次没碰到新命中
   let chanEnd = false;
-  let chanCur = 0;
-  let chanAttch = '';
-  let chanStarted = false;
   let chanLoading = false;
   let chanUi = null;               // 有新帖时通知面板
 
@@ -1387,66 +1249,23 @@
     } catch (e) {}
   }
 
-  // 往上翻：一个板块一页一页往旧翻，翻完换下一个板块，全完了就是到头
+  // 往上翻：推页面自己去翻下一页，翻不动了就是到头
   async function chanMore(log) {
     if (chanEnd || chanLoading || !liveOn) return 0;
-    const say = typeof log === 'function' ? log : () => {};
-    if (!cap.ok && !(await bootstrap(say))) return 0;
+    const say = typeof log === "function" ? log : () => {};
+    if (!bootstrap(say)) return 0;
     chanLoading = true;
     let added = 0;
-    let stall = 0;
     try {
-      for (let guard = 0; guard < 4; guard++) {
+      for (let i = 0; i < 3; i++) {
         if (!liveOn) break;
-        const b = CFG.boards[chanCur];
-        if (!b) { chanEnd = true; break; }
-        if (!chanStarted) { chanAttch = boardCursor[b.id] || ''; chanStarted = true; }
-        const body = {
-          count: 10, from: 7,
-          channelSign: { guild_id: CFG.guild, channel_id: b.id },
-          feedAttchInfo: chanAttch,
-          sortOption: 1, need_top_info: false, render_sticker: true
-        };
-        let json = null;
-        try {
-          const r = await fetch(cap.url.replace(/(_t=)\d+/, '$1' + Date.now()), {
-            method: 'POST', credentials: 'include',
-            headers: apiHeaders(), body: JSON.stringify(body)
-          });
-          json = await r.json();
-        } catch (e) { say('加载更早失败：' + e.message); break; }
-
-        if (json && json.retcode && json.retcode !== 0) { cap.ok = false; cap.url = ''; break; }
-        const d = (json && json.data) || {};
-        const feeds = d.vecFeed || [];
-        const before = added;
-        if (feeds.length) added += chanAddFeeds(feeds);
-        const next = d.feedAttchInfo || '';
-        dbgPush({
-          t: Date.now(), api: (cap.url || '').indexOf('GetChannelTimelineFeeds') >= 0 ? 'gw' : 'other',
-          bd: b.id, sent: String(chanAttch || '').slice(0, 30), cnt: body.count, from: body.from,
-          n: feeds.length, add: added - before, next: String(next).slice(0, 30),
-          fin: !!d.isFinish, rc: json && json.retcode,
-          first: feeds[0] && String(feeds[0].id || '').slice(-8),
-          last: feeds[feeds.length - 1] && String(feeds[feeds.length - 1].id || '').slice(-8),
-          dkeys: Object.keys(d).slice(0, 10)
-        });
-        // 整页都是见过的（游标没前进，或服务器又给了第一页）→ 记一次空转
-        stall = added === before ? stall + 1 : 0;
-        if (!feeds.length || d.isFinish || !next || next === chanAttch || stall >= 2) {
-          // 这个板块到头，换下一个
-          boardCursor[b.id] = '';
-          chanCur += 1;
-          chanAttch = '';
-          chanStarted = false;
-          stall = 0;
-          if (chanCur >= CFG.boards.length) { chanEnd = true; break; }
-          continue;
-        }
-        boardCursor[b.id] = next;
-        chanAttch = next;
-        if (added >= 4) break;
-        await sleep(160);
+        const r = await pullOlder();
+        const n = chanAddFeeds(r.items);
+        added += n;
+        dbgPush({ t: Date.now(), k: "more", got: r.items.length, add: n, grew: r.grew, fin: r.fin });
+        if (r.fin || !r.grew) { chanEnd = true; break; }
+        if (added >= 6) break;
+        await sleep(120);
       }
     } finally { chanLoading = false; }
     return added;
@@ -1587,7 +1406,7 @@
 
   async function exportChan(mode, kind, frames, log, dir) {
     const rng = rangeOf(mode);
-    if (!(await bootstrap(log))) throw new Error('没拿到接口请求：先在频道里点开一个板块，再点导出');
+    if (!(await bootstrap(log))) throw new Error('没找到帖子列表：等频道帖子刷出来，再点导出');
     log('翻页取帖…');
     const all = await grabAll(rng.from, log);
     const within = inRangeOf(rng);
@@ -2145,12 +1964,32 @@
       moreBusy = true;
       const top = feed1.querySelector('.top');
       if (top) { top.textContent = '加载中…'; top.classList.remove('act'); }
-      try { await chanMore(() => {}); } catch (e) {}
+      let added = 0;
+      try { added = await chanMore(() => {}); } catch (e) {}
       moreBusy = false;
+      chanDry = added > 0 ? 0 : chanDry + 1;
       paintChan(true);
+      if (!chanEnd && liveOn && !added) {
+        const t2 = feed1.querySelector(".top");
+        if (t2) t2.textContent = "已往更早翻了 " + chanDry + " 次，这一段没有新的命中，继续上滑";
+      }
+      // 列表还没满一屏时接着补，直到能滚或到底
       if (!chanEnd && liveOn && feed1.scrollHeight <= feed1.clientHeight + 8) setTimeout(() => more(), 80);
     };
 
+    // 滚轮/触摸往上推、或者滚到顶，都直接翻，不用非点那行小字
+    feed1.addEventListener('wheel', (e) => {
+      if (!liveOn || chanEnd || moreBusy) return;
+      if (e.deltaY < 0 && feed1.scrollTop <= 4) { e.preventDefault(); more(); }
+    }, { passive: false });
+    feed1.addEventListener('touchstart', (e) => {
+      feed1.__y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
+    }, { passive: true });
+    feed1.addEventListener('touchmove', (e) => {
+      if (!liveOn || chanEnd || moreBusy || !feed1.__y) return;
+      const y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
+      if (y - feed1.__y > 24 && feed1.scrollTop <= 4) { feed1.__y = y; more(); }
+    }, { passive: true });
     feed1.addEventListener('scroll', () => {
       if (!liveOn) return;
       if (feed1.scrollTop < 60 && !chanEnd && !moreBusy) more();
@@ -2479,13 +2318,17 @@
     paintChan();
     paintChat();
     liveUiState();
+    // 首屏拉完如果还不够一屏，主动补一页，省得用户看不出这里能往上翻
+    setTimeout(() => {
+      try { if (liveOn && !chanEnd && feed1.scrollHeight <= feed1.clientHeight + 8) more(); } catch (e) {}
+    }, 8000);
     setSt(1, liveOn ? '' : '已暂停');
     setSt(2, chatOn ? '' : '已暂停');
 
     // 调试入口（加 ?i3cdebug=1 才暴露，供自动化测试与排错）
     if (DEBUG) {
       window.__i3c = {
-        VER, CFG, cap, chan, chanEnd, chanMore, chanAddFeeds, chanBoot,
+        VER, CFG, chan, chanEnd, chanMore, bootstrap, pullOlder, piniaFeed, chanAddFeeds, chanBoot,
         pref, setPref, chatStore, chatStart, chatStop, chatSegments, chatFlush, cleanMCText,
         live, liveBoot, livePush, liveJudge, liveRender: paintChat,
         chanRender: paintChan, pollBoards, liveStart, liveStop, chatGo, chatHalt, syncStream,

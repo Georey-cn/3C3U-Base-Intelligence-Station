@@ -1268,6 +1268,7 @@
   let chanDry = 0;                  // 连续翻了几次没碰到新命中
   let chanEnd = false;
   let chanLoading = false;
+  let chanBusyAt = 0;               // 最近一次真正在翻的时刻，给卡死看门狗用
   let chanUi = null;               // 有新帖时通知面板
 
   function chanBoot() {
@@ -1325,31 +1326,41 @@
     } catch (e) {}
   }
 
-  // 往上翻：一次手势就一路往更早推，直到页面说「没有更早的了」或者推不动
-  // 中间没有命中也不停 —— 反正继续往上翻就是了
+  // 往上翻：一次手势就一路往更早推，没有轮次上限、没有时间上限、也不按新增条数停
+  // 只有两种情况收手：页面自己说「没有更早的了」（真到头），或者连着推不动（先歇手，下次上滑接着翻）
   async function chanMore(log, opts) {
+    // 卡死看门狗：万一某次没正常收尾，超过 2 分钟就当作没在跑，不然会永远卡在「加载中…」
+    if (chanLoading && Date.now() - chanBusyAt > 120000) chanLoading = false;
     if (chanLoading || !liveOn) return 0;
     if (chanEnd && !(opts && opts.force)) return 0;
     const say = typeof log === "function" ? log : () => {};
     if (!bootstrap(say)) return 0;
     chanLoading = true;
-    let added = 0, fails = 0, pages = 0;
-    const budget = Date.now() + ((opts && opts.ms) || 30000);
+    chanBusyAt = Date.now();
+    let added = 0, fails = 0, stalls = 0, pages = 0, finTries = 0;
     try {
-      while (Date.now() < budget) {
-        if (!liveOn) break;
+      while (liveOn) {
+        if (pages > 500) break;                 // 纯防失控，正常翻不到这里
         pages++;
-        say("正在往更早翻 · 第 " + pages + " 页" + (added ? " · 已新增 " + added + " 条" : "")
-          + (chanPageN ? " · 页面 " + chanPageN + " 条" : ""));
+        chanBusyAt = Date.now();
+        say("加载中…");
         const r = await pullOlder(pages === 1 ? 5000 : 4000);
         const n = chanAddFeeds(r.items);
         added += n;
         chanPageN = r.n;
         dbgPush({ t: Date.now(), k: "more", got: r.n, add: n, grew: r.grew, fin: r.fin, sc: r.sc, tries: r.tries });
-        if (r.fin) { chanEnd = true; break; }
-        if (!r.grew) { fails++; if (fails >= 2) break; }   // 两次推不动＝这一轮到此为止，下次滑动还能再试
-        else fails = 0;
-        if (added >= 40) break;
+        if (r.grew) { fails = 0; stalls = 0; finTries = 0; }
+        if (r.fin && !r.grew) {
+          // 页面说「没更早的了」：先别信，隔一会儿再推两次，两次都空才算真到头
+          finTries++;
+          if (finTries <= 2) { await sleep(1500); continue; }
+          chanEnd = true; break;
+        }
+        if (!r.grew) {
+          fails++;
+          if (fails >= 3) { fails = 0; stalls++; await sleep(1200); }  // 推不动：歇一下再推
+          if (stalls >= 3) break;             // 连试三轮都不动：这轮先停，下次上滑继续
+        }
         await sleep(60);
       }
     } finally { chanLoading = false; }
@@ -1710,9 +1721,9 @@
         .feed{height:198px;overflow:auto;background:#0c0d0e;border:1px solid #222327;
               border-radius:10px;padding:6px}
         .feed.short{height:148px}
-        .top{text-align:center;font-size:10.5px;color:#6b6e75;padding:2px 0 5px;user-select:none}
+        .top{text-align:center;font-size:10.5px;color:#6b6e75;padding:4px 0 6px;user-select:none}
         .top.act{cursor:pointer;color:#6fb4ff}
-        .top.blank{padding:22px 0 26px;line-height:1.8;color:#5c5f66}
+        .top.blank{padding:8px 0 10px;line-height:1.6;color:#5c5f66}
         .it{background:#191a1d;border:1px solid #26272b;border-radius:9px;padding:7px 8px;margin-bottom:6px}
         .ih{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#8d9096}
         .ih b{font-size:12px;color:#e9e9ea;font-weight:600;max-width:136px;overflow:hidden;
@@ -2031,11 +2042,11 @@
       const atBottom = h0 - t0 - feed1.clientHeight < 24;   // 原本就贴在底部（看最新）
       feed1.textContent = '';
       const oldTs = chan.length ? chan[chan.length - 1].ts : 0;
-      const stat = (chanPageN ? ' · 页面 ' + chanPageN + ' 条' : '') +
-        (oldTs ? ' · 最早 ' + fmt(new Date(oldTs)) : '');
-      const head = chanEnd ? '这里已经到头了，点一下再试'
-        : (liveOn ? (chanLoading ? '正在往更早翻…' : '上滑加载更早的情报…') : '已暂停，点「开始」继续');
-      const top = el('div', 'top' + (chanEnd || !liveOn ? ' blank' : ' act'), head + stat);
+      // 顶行只说三件事：正在加载 / 真的到头了 / 已暂停；其余时候整行不占位置
+      const head = chanEnd ? '这里已经到头了'
+        : (liveOn ? (chanLoading ? '加载中…' : '') : '已暂停，点「开始」继续');
+      const top = el('div', 'top' + (chanEnd || !liveOn ? ' blank' : ' act'), head);
+      if (!head) top.style.display = 'none';
       if (liveOn) top.addEventListener('click', () => {
         if (chanEnd) { chanEnd = false; chanDry = 0; }     // 到头了也给一次重试机会
         more();
@@ -2060,6 +2071,8 @@
         }
       }
       $('#c1st').textContent = '频道 · ' + chan.length + ' 条';
+      $('#c1st').title = (chanPageN ? '页面 ' + chanPageN + ' 条' : '') +
+        (oldTs ? ' · 最早 ' + fmt(new Date(oldTs)) : '');
     };
 
     const more = async () => {
@@ -2067,9 +2080,11 @@
       moreBusy = true;
       const say = (msg) => {
         const t = feed1.querySelector('.top');
-        if (t) { t.textContent = msg; t.classList.remove('act'); }
+        if (!t) return;
+        t.textContent = msg;
+        t.style.display = msg ? '' : 'none';
       };
-      say('正在往更早翻…');
+      say('加载中…');
       let added = 0;
       try { added = await chanMore(say, { force: true }); } catch (e) {}
       moreBusy = false;
@@ -2454,7 +2469,8 @@
         live, liveBoot, livePush, liveJudge, liveRender: paintChat,
         chanRender: paintChan, pollBoards, liveStart, liveStop, chatGo, chatHalt, syncStream,
         clogGet, clogSet, SESS, isChatOn: () => chatOn, isLiveOn: () => liveOn,
-        callAI, aiText, exportChan, exportChat, zipBlob, docxBlob, paintChanNow: paintChan
+        callAI, aiText, exportChan, exportChat, zipBlob, docxBlob, paintChanNow: paintChan,
+      isChanLoading: () => chanLoading, chanBusyAt: () => chanBusyAt
       };
     }
   }

@@ -1771,7 +1771,6 @@
         .ia{margin-top:5px;display:flex;gap:10px;flex-wrap:wrap}
         .ia a,.ia button{font:10.5px/1 inherit;color:#6fb4ff;background:none;border:0;padding:1px 0;
                          cursor:pointer;text-decoration:none;font-family:inherit}
-        .empty{font-size:11px;color:#6b6e75;text-align:center;padding:20px 8px;line-height:1.8;white-space:pre-wrap}
         .exp{margin-top:8px}
         .row{display:flex;align-items:center;gap:7px;margin-bottom:6px}
         .row .lbl{flex:0 0 26px;font-size:10.5px;color:#8d9096}
@@ -2088,12 +2087,8 @@
         more();
       });
       feed1.appendChild(top);
-      if (!chan.length) {
-        feed1.appendChild(el('div', 'empty', '还没筛到有价值的帖子。\n新帖一到就自动出现在这里。'));
-      } else {
-        // 时间从旧到新：最上面最旧，越往下越新；往上滑＝加载更旧的
-        chan.slice().reverse().forEach((x) => feed1.appendChild(cardPost(x)));
-      }
+      // 时间从旧到新：最上面最旧，越往下越新；往上滑＝加载更旧的
+      if (chan.length) chan.slice().reverse().forEach((x) => feed1.appendChild(cardPost(x)));
       if (!chanInit) {
         chanInit = true;
         feed1.scrollTop = feed1.scrollHeight;       // 第一次画：直接停在最新那条
@@ -2195,11 +2190,7 @@
       const all = clogGet().filter((r) => !chatKill.has(r.k));
       const sorted = all.slice().sort((a, b) => a.ts - b.ts);   // 旧→新
       const items = sorted.slice(-CHAT_SHOW_MAX);
-      if (!items.length) {
-        feed2.appendChild(el('div', 'empty', chatOn
-          ? '还没筛到有价值的聊天。\n3c3u.info 上一出现就写在这里。'
-          : '聊天监听已暂停，点右上「开始」继续。'));
-      } else {
+      if (items.length) {
         items.forEach((x) => feed2.appendChild(cardChat(x)));
         if (!chatInit) { chatInit = true; feed2.scrollTop = feed2.scrollHeight; }  // 首次打开停在最新
         else if (atBottom) feed2.scrollTop = feed2.scrollHeight;                  // 原本贴着底部就跟着最新

@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         3C3U 基地情报站 · 实时筛情报
+// @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.7.3
+// @version      0.8.0
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.7.3';
+  const VER = '0.8.0';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -168,6 +168,10 @@
     };
     try { document.querySelectorAll(".vue-recycle-scroller").forEach(take); } catch (e) {}
     try { document.querySelectorAll("div,main,section,ul").forEach(take); } catch (e) {}
+    try {
+      const se = document.scrollingElement || document.documentElement;
+      if (se && se.scrollHeight > se.clientHeight + 40) out.push(se);
+    } catch (e) {}
     out.sort((x, y) => (y.scrollHeight - y.clientHeight) - (x.scrollHeight - x.clientHeight));
     return out.filter((e, i) => out.indexOf(e) === i).slice(0, 4);
   }
@@ -1041,7 +1045,7 @@
     const doc = new Doc();
 
     // ---- 封面 / 说明 ----
-    doc.text('3C3U 基地情报站', { size: 56, bold: true });
+    doc.text('3C3U基地情报站', { size: 56, bold: true });
     doc.gap(6);
     doc.text('3C3U Base Intelligence Station', { size: 24, color: '#8a8a8a' });
     doc.gap(26);
@@ -1238,7 +1242,7 @@
       }
     }
 
-    doc.finish('3C3U 基地情报站');
+    doc.finish('3C3U基地情报站');
 
     log('拼 PDF…');
     const imgs = doc.pages.map((p) => {
@@ -1335,9 +1339,10 @@
     chanLoading = true;
     let added = 0, fails = 0;
     try {
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 3; i++) {
         if (!liveOn) break;
-        const r = await pullOlder(chanDry ? 12000 : 9000);   // 空翻时多给点时间
+        say("正在往更早翻 · 第 " + (i + 1) + " 次");
+        const r = await pullOlder(i === 0 ? 5000 : 7000);    // 先给 5 秒，没动静再多给点
         const n = chanAddFeeds(r.items);
         added += n;
         dbgPush({ t: Date.now(), k: "more", got: r.n, add: n, grew: r.grew, fin: r.fin, sc: r.sc, tries: r.tries });
@@ -1512,7 +1517,7 @@
 
     const files = [];
     const idx = [];
-    idx.push('3C3U 基地情报站 · 频道帖子');
+    idx.push('3C3U基地情报站 · 频道帖子');
     idx.push('时间范围：' + (rng.to
       ? fmt(new Date(rng.from)) + ' 至 ' + fmt(new Date(rng.to))
       : fmt(new Date(rng.from)) + ' 起'));
@@ -1770,7 +1775,7 @@
       </style>
       <div class="box" id="box">
         <div class="hd" id="hd">
-          <span class="t" id="ttl">3C3U 基地情报站</span>
+          <span class="t" id="ttl">3C3U基地情报站</span>
           <span class="m"><span id="fold">收起</span></span>
         </div>
         <div class="pane" id="pane">
@@ -1854,7 +1859,7 @@
             </div>
           </details>
         </div>
-        <div class="ft" id="ft" title="点一下复制自检信息">3C3U 基地情报站 · <b>v${VER}</b></div>
+        <div class="ft" id="ft" title="点一下复制自检信息">3C3U基地情报站 · <b>v${VER}</b></div>
       </div>`;
 
     const $ = (s) => root.querySelector(s);
@@ -2050,10 +2055,13 @@
     const more = async () => {
       if (moreBusy || chanEnd || !liveOn) return;
       moreBusy = true;
-      const top = feed1.querySelector('.top');
-      if (top) { top.textContent = '加载中…'; top.classList.remove('act'); }
+      const say = (msg) => {
+        const t = feed1.querySelector('.top');
+        if (t) { t.textContent = msg; t.classList.remove('act'); }
+      };
+      say('正在往更早翻…');
       let added = 0;
-      try { added = await chanMore(() => {}); } catch (e) {}
+      try { added = await chanMore(say); } catch (e) {}
       moreBusy = false;
       chanDry = added > 0 ? 0 : chanDry + 1;
       paintChan(true);
@@ -2067,20 +2075,28 @@
 
     // 滚轮/触摸往上推、或者滚到顶，都直接翻，不用非点那行小字
     feed1.addEventListener('wheel', (e) => {
-      if (!liveOn || chanEnd || moreBusy) return;
-      if (e.deltaY < 0 && feed1.scrollTop <= 4) { e.preventDefault(); more(); }
+      if (!liveOn || moreBusy) return;
+      if (e.deltaY < 0 && feed1.scrollTop <= 4) {
+        e.preventDefault();
+        if (chanEnd) { chanEnd = false; chanDry = 0; }   // 到底了也能再试
+        more();
+      }
     }, { passive: false });
     feed1.addEventListener('touchstart', (e) => {
       feed1.__y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
     }, { passive: true });
     feed1.addEventListener('touchmove', (e) => {
-      if (!liveOn || chanEnd || moreBusy || !feed1.__y) return;
+      if (!liveOn || moreBusy || !feed1.__y) return;
       const y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
-      if (y - feed1.__y > 24 && feed1.scrollTop <= 4) { feed1.__y = y; more(); }
+      if (y - feed1.__y > 24 && feed1.scrollTop <= 4) {
+        feed1.__y = y;
+        if (chanEnd) { chanEnd = false; chanDry = 0; }
+        more();
+      }
     }, { passive: true });
     feed1.addEventListener('scroll', () => {
-      if (!liveOn) return;
-      if (feed1.scrollTop < 60 && !chanEnd && !moreBusy) more();
+      if (!liveOn || moreBusy) return;
+      if (feed1.scrollTop < 60 && !chanEnd) more();
     });
 
     /* ---------------- 聊天列表 ---------------- */
@@ -2202,7 +2218,7 @@
       paintChan(true);
       if (folded) {
         liveUnread += (n || 1);
-        $('#ttl').textContent = '3C3U 基地情报站 · ' + liveUnread + ' 新';
+        $('#ttl').textContent = '3C3U基地情报站 · ' + liveUnread + ' 新';
       }
     };
     liveUiChat = () => { paintChat(); };
@@ -2222,7 +2238,7 @@
       copyText(t, $('#ft'));
       $('#ft').textContent = '自检信息已复制，粘贴发给作者即可';
       setTimeout(() => {
-        $('#ft').innerHTML = '3C3U 基地情报站 · <b>v' + VER + '</b>';
+        $('#ft').innerHTML = '3C3U基地情报站 · <b>v' + VER + '</b>';
       }, 2600);
     });
 
@@ -2242,10 +2258,10 @@
       $('#box').classList.toggle('hid', folded);
       $('#fold').textContent = folded ? '展开' : '收起';
       if (folded) {
-        $('#ttl').textContent = liveUnread ? '3C3U 基地情报站 · ' + liveUnread + ' 新' : '3C3U 基地情报站';
+        $('#ttl').textContent = liveUnread ? '3C3U基地情报站 · ' + liveUnread + ' 新' : '3C3U基地情报站';
       } else {
         liveUnread = 0;
-        $('#ttl').textContent = '3C3U 基地情报站';
+        $('#ttl').textContent = '3C3U基地情报站';
       }
     });
 

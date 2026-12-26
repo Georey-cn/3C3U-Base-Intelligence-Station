@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.7.3"
+VERSION = "0.8.0"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -55,7 +55,7 @@ def write(p, s):
 
 def header():
     return f"""// ==UserScript==
-// @name         3C3U 基地情报站 · 实时筛情报
+// @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.{SLUG.split('/')[0]}.3c3u
 // @version      {VERSION}

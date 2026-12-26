@@ -1771,6 +1771,7 @@
         .ia{margin-top:5px;display:flex;gap:10px;flex-wrap:wrap}
         .ia a,.ia button{font:10.5px/1 inherit;color:#6fb4ff;background:none;border:0;padding:1px 0;
                          cursor:pointer;text-decoration:none;font-family:inherit}
+        .empty{font-size:11px;color:#6b6e75;text-align:center;padding:20px 8px;line-height:1.8;white-space:pre-wrap}
         .exp{margin-top:8px}
         .row{display:flex;align-items:center;gap:7px;margin-bottom:6px}
         .row .lbl{flex:0 0 26px;font-size:10.5px;color:#8d9096}
@@ -2195,6 +2196,8 @@
         if (!chatInit) { chatInit = true; feed2.scrollTop = feed2.scrollHeight; }  // 首次打开停在最新
         else if (atBottom) feed2.scrollTop = feed2.scrollHeight;                  // 原本贴着底部就跟着最新
         else feed2.scrollTop = t0;                                               // 正在看旧的：位置不动
+      } else if (!chatOn) {
+        feed2.appendChild(el('div', 'empty', '已暂停，点「开始」继续'));
       }
       $('#c2st').textContent = '聊天 · ' + all.length + ' 条';
       $('#c2clr').style.display = all.length ? '' : 'none';

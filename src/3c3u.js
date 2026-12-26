@@ -936,6 +936,13 @@
       // 注意：轮询只负责「最新一页」，绝不能碰 boardCursor，
       // 否则每次轮询都会把「往上翻」的游标重置回第一页，上滑永远翻到同一批帖子。
       const n0 = chanAddFeeds(feeds);
+      dbgPush({
+        t: Date.now(), k: 'poll', bd: b.id, n: feeds.length, add: n0,
+        attch: String(d.feedAttchInfo || '').slice(0, 30),
+        fin: !!d.isFinish, rc: json && json.retcode,
+        first: feeds[0] && String(feeds[0].id || '').slice(-8),
+        last: feeds[feeds.length - 1] && String(feeds[feeds.length - 1].id || '').slice(-8)
+      });
       if (n0) {
         added += n0;
         if (chanUi) chanUi(n0);
@@ -1312,6 +1319,18 @@
     return batch.length;
   }
 
+  // 翻页诊断：把每次请求的「发什么 / 收什么」记进本地存储，出问题能直接读出来看
+  function dbgPush(o) {
+    try {
+      const k = 'i3c_dbg_v1';
+      let a = [];
+      try { a = JSON.parse(localStorage.getItem(k) || '[]') || []; } catch (e) { a = []; }
+      a.push(o);
+      if (a.length > 30) a = a.slice(-30);
+      localStorage.setItem(k, JSON.stringify(a));
+    } catch (e) {}
+  }
+
   // 往上翻：一个板块一页一页往旧翻，翻完换下一个板块，全完了就是到头
   async function chanMore(log) {
     if (chanEnd || chanLoading || !liveOn) return 0;
@@ -1347,6 +1366,15 @@
         const before = added;
         if (feeds.length) added += chanAddFeeds(feeds);
         const next = d.feedAttchInfo || '';
+        dbgPush({
+          t: Date.now(), api: (cap.url || '').indexOf('GetChannelTimelineFeeds') >= 0 ? 'gw' : 'other',
+          bd: b.id, sent: String(chanAttch || '').slice(0, 30), cnt: body.count, from: body.from,
+          n: feeds.length, add: added - before, next: String(next).slice(0, 30),
+          fin: !!d.isFinish, rc: json && json.retcode,
+          first: feeds[0] && String(feeds[0].id || '').slice(-8),
+          last: feeds[feeds.length - 1] && String(feeds[feeds.length - 1].id || '').slice(-8),
+          dkeys: Object.keys(d).slice(0, 10)
+        });
         // 整页都是见过的（游标没前进，或服务器又给了第一页）→ 记一次空转
         stall = added === before ? stall + 1 : 0;
         if (!feeds.length || d.isFinish || !next || next === chanAttch || stall >= 2) {

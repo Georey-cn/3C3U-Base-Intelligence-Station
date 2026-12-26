@@ -2,7 +2,7 @@
 // @name         3C3U 基地情报站 · 实时筛情报
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.6.4
+// @version      0.6.5
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.6.4';
+  const VER = '0.6.5';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -957,6 +957,13 @@
       // 注意：轮询只负责「最新一页」，绝不能碰 boardCursor，
       // 否则每次轮询都会把「往上翻」的游标重置回第一页，上滑永远翻到同一批帖子。
       const n0 = chanAddFeeds(feeds);
+      dbgPush({
+        t: Date.now(), k: 'poll', bd: b.id, n: feeds.length, add: n0,
+        attch: String(d.feedAttchInfo || '').slice(0, 30),
+        fin: !!d.isFinish, rc: json && json.retcode,
+        first: feeds[0] && String(feeds[0].id || '').slice(-8),
+        last: feeds[feeds.length - 1] && String(feeds[feeds.length - 1].id || '').slice(-8)
+      });
       if (n0) {
         added += n0;
         if (chanUi) chanUi(n0);
@@ -1333,6 +1340,18 @@
     return batch.length;
   }
 
+  // 翻页诊断：把每次请求的「发什么 / 收什么」记进本地存储，出问题能直接读出来看
+  function dbgPush(o) {
+    try {
+      const k = 'i3c_dbg_v1';
+      let a = [];
+      try { a = JSON.parse(localStorage.getItem(k) || '[]') || []; } catch (e) { a = []; }
+      a.push(o);
+      if (a.length > 30) a = a.slice(-30);
+      localStorage.setItem(k, JSON.stringify(a));
+    } catch (e) {}
+  }
+
   // 往上翻：一个板块一页一页往旧翻，翻完换下一个板块，全完了就是到头
   async function chanMore(log) {
     if (chanEnd || chanLoading || !liveOn) return 0;
@@ -1368,6 +1387,15 @@
         const before = added;
         if (feeds.length) added += chanAddFeeds(feeds);
         const next = d.feedAttchInfo || '';
+        dbgPush({
+          t: Date.now(), api: (cap.url || '').indexOf('GetChannelTimelineFeeds') >= 0 ? 'gw' : 'other',
+          bd: b.id, sent: String(chanAttch || '').slice(0, 30), cnt: body.count, from: body.from,
+          n: feeds.length, add: added - before, next: String(next).slice(0, 30),
+          fin: !!d.isFinish, rc: json && json.retcode,
+          first: feeds[0] && String(feeds[0].id || '').slice(-8),
+          last: feeds[feeds.length - 1] && String(feeds[feeds.length - 1].id || '').slice(-8),
+          dkeys: Object.keys(d).slice(0, 10)
+        });
         // 整页都是见过的（游标没前进，或服务器又给了第一页）→ 记一次空转
         stall = added === before ? stall + 1 : 0;
         if (!feeds.length || d.isFinish || !next || next === chanAttch || stall >= 2) {

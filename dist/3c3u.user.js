@@ -2,7 +2,7 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.2
+// @version      0.8.3
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.2';
+  const VER = '0.8.3';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -179,17 +179,18 @@
   // 兼容旧名：只要「最像列表」的那一个
   function pageScroller() { return scrollables()[0] || null; }
 
-  // 推页面往下翻一页，等它把新帖子塞进状态，再原样滚回去
+  // 推页面往下翻一页：轻推一下、立刻把页面滚回去，然后只等数据，不再来回滚
+  // 这样背景不会一直上下跳
   async function pullOlder(ms) {
     const st0 = piniaFeed();
     const n0 = st0 ? st0.items.length : 0;
     const cands = scrollables();
     const keep = cands.map((e) => e.scrollTop);
     const startY = window.scrollY;
-    const deadline = Date.now() + (ms || 9000);
+    const deadline = Date.now() + (ms || 5000);
     let grew = false, tries = 0;
-    while (Date.now() < deadline) {
-      tries++;
+
+    const nudge = () => {
       cands.forEach((e) => {
         try { e.scrollTop = e.scrollHeight; } catch (err) {}
         try { e.dispatchEvent(new Event("scroll", { bubbles: true })); } catch (err) {}
@@ -198,13 +199,27 @@
         } catch (err) {}
       });
       try { window.scrollTo(0, Math.max(0, document.body.scrollHeight)); } catch (err) {}
-      await sleep(300);
-      const st = piniaFeed();
-      if (st && st.items.length > n0) { grew = true; break; }
-      if (st && st.isFinish) break;
+    };
+    const back = () => {
+      cands.forEach((e, i) => { try { e.scrollTop = keep[i]; } catch (err) {} });
+      try { window.scrollTo(0, startY); } catch (err) {}
+    };
+
+    // 先推一次：留在底部等 700ms，够页面把请求发出去；一旦数据长出来立刻滚回去，
+    // 这样既不会漏触发，背景也不会长时间停在底部
+    nudge();
+    tries++;
+    const t1 = Date.now();
+    let restored = false;
+    while (Date.now() < deadline) {
+      const st1 = piniaFeed();
+      if (st1 && st1.items.length > n0) { grew = true; break; }
+      if (st1 && st1.isFinish) break;
+      if (!restored && Date.now() - t1 > 700) { back(); restored = true; }
+      if (Date.now() - t1 > 2600 && Date.now() - t1 < 2900) { nudge(); tries++; }
+      await sleep(200);
     }
-    cands.forEach((e, i) => { try { e.scrollTop = keep[i]; } catch (err) {} });
-    try { window.scrollTo(0, startY); } catch (err) {}
+    back();
     const st = piniaFeed();
     return {
       items: st ? st.items : [], grew: grew,
@@ -1331,27 +1346,32 @@
     } catch (e) {}
   }
 
-  // 往上翻：推页面自己去翻下一页，翻不动了就是到头
-  async function chanMore(log) {
-    if (chanEnd || chanLoading || !liveOn) return 0;
+  // 往上翻：一次手势就一路往更早推，直到页面说「没有更早的了」或者推不动
+  // 中间没有命中也不停 —— 反正继续往上翻就是了
+  async function chanMore(log, opts) {
+    if (chanLoading || !liveOn) return 0;
+    if (chanEnd && !(opts && opts.force)) return 0;
     const say = typeof log === "function" ? log : () => {};
     if (!bootstrap(say)) return 0;
     chanLoading = true;
-    let added = 0, fails = 0;
+    let added = 0, fails = 0, pages = 0;
+    const budget = Date.now() + ((opts && opts.ms) || 30000);
     try {
-      for (let i = 0; i < 3; i++) {
+      while (Date.now() < budget) {
         if (!liveOn) break;
-        say("正在往更早翻 · 第 " + (i + 1) + " 次");
-        const r = await pullOlder(i === 0 ? 5000 : 7000);    // 先给 5 秒，没动静再多给点
+        pages++;
+        say("正在往更早翻 · 第 " + pages + " 页" + (added ? " · 已新增 " + added + " 条" : "")
+          + (chanPageN ? " · 页面 " + chanPageN + " 条" : ""));
+        const r = await pullOlder(pages === 1 ? 5000 : 4000);
         const n = chanAddFeeds(r.items);
         added += n;
-        dbgPush({ t: Date.now(), k: "more", got: r.n, add: n, grew: r.grew, fin: r.fin, sc: r.sc, tries: r.tries });
         chanPageN = r.n;
+        dbgPush({ t: Date.now(), k: "more", got: r.n, add: n, grew: r.grew, fin: r.fin, sc: r.sc, tries: r.tries });
         if (r.fin) { chanEnd = true; break; }
-        if (!r.grew) { fails++; if (fails >= 2) { chanEnd = true; break; } }
+        if (!r.grew) { fails++; if (fails >= 2) break; }   // 两次推不动＝这一轮到此为止，下次滑动还能再试
         else fails = 0;
-        if (added >= 8) break;
-        await sleep(100);
+        if (added >= 40) break;
+        await sleep(60);
       }
     } finally { chanLoading = false; }
     return added;
@@ -2064,7 +2084,7 @@
     };
 
     const more = async () => {
-      if (moreBusy || chanEnd || !liveOn) return;
+      if (moreBusy || !liveOn) return;
       moreBusy = true;
       const say = (msg) => {
         const t = feed1.querySelector('.top');
@@ -2072,15 +2092,10 @@
       };
       say('正在往更早翻…');
       let added = 0;
-      try { added = await chanMore(say); } catch (e) {}
+      try { added = await chanMore(say, { force: true }); } catch (e) {}
       moreBusy = false;
-      chanDry = added > 0 ? 0 : chanDry + 1;
       paintChan(true);
-      if (!chanEnd && liveOn && !added) {
-        const t2 = feed1.querySelector(".top");
-        if (t2) t2.textContent = "已往更早翻了 " + chanDry + " 次，这一段没有新的命中，继续上滑";
-      }
-      // 列表还没满一屏时接着补，直到能滚或到底
+      // 列表还没满一屏时接着补，直到能滚或到头
       if (!chanEnd && liveOn && feed1.scrollHeight <= feed1.clientHeight + 8) setTimeout(() => more(), 80);
     };
 

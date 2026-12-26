@@ -2,7 +2,7 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.4
+// @version      0.8.5
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.4';
+  const VER = '0.8.5';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -1814,6 +1814,7 @@
             <div class="mhd">
               <span class="dot" id="d1"></span><b>3C3U|禁止广告#</b>
               <span class="sub" id="c1st">频道 · 0 条</span>
+              <span class="sw" id="c1clr" style="display:none">清空</span>
               <span class="sw" id="lvsw">暂停</span>
             </div>
             <div class="feed" id="c1list"></div>
@@ -2092,6 +2093,7 @@
         }
       }
       $('#c1st').textContent = '频道 · ' + chan.length + ' 条';
+      $('#c1clr').style.display = chan.length ? '' : 'none';
       $('#c1st').title = (chanPageN ? '页面 ' + chanPageN + ' 条' : '') +
         (oldTs ? ' · 最早 ' + fmt(new Date(oldTs)) : '');
     };
@@ -2263,6 +2265,17 @@
       }
     };
     liveUiChat = () => { paintChat(); };
+
+    // 清空频道这栏已经筛好的记录（连本地缓存一起删，刷新不会再冒出来）
+    $('#c1clr').addEventListener('click', (e) => {
+      e.stopPropagation();
+      chan.length = 0;
+      try { chanSeen.clear(); } catch (err) {}
+      chanPageN = 0; chanEnd = false; chanDry = 0; chanInit = false;
+      try { STORE.set(CHAN_KEY, []); } catch (err) { try { localStorage.removeItem(CHAN_KEY); } catch (e2) {} }
+      paintChan(false);
+      setSt(1, '频道记录已清空');
+    });
 
     $('#lvsw').addEventListener('click', (e) => {
       e.stopPropagation();

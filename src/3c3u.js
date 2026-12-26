@@ -1793,6 +1793,7 @@
             <div class="mhd">
               <span class="dot" id="d1"></span><b>3C3U|禁止广告#</b>
               <span class="sub" id="c1st">频道 · 0 条</span>
+              <span class="sw" id="c1clr" style="display:none">清空</span>
               <span class="sw" id="lvsw">暂停</span>
             </div>
             <div class="feed" id="c1list"></div>
@@ -2071,6 +2072,7 @@
         }
       }
       $('#c1st').textContent = '频道 · ' + chan.length + ' 条';
+      $('#c1clr').style.display = chan.length ? '' : 'none';
       $('#c1st').title = (chanPageN ? '页面 ' + chanPageN + ' 条' : '') +
         (oldTs ? ' · 最早 ' + fmt(new Date(oldTs)) : '');
     };
@@ -2242,6 +2244,17 @@
       }
     };
     liveUiChat = () => { paintChat(); };
+
+    // 清空频道这栏已经筛好的记录（连本地缓存一起删，刷新不会再冒出来）
+    $('#c1clr').addEventListener('click', (e) => {
+      e.stopPropagation();
+      chan.length = 0;
+      try { chanSeen.clear(); } catch (err) {}
+      chanPageN = 0; chanEnd = false; chanDry = 0; chanInit = false;
+      try { STORE.set(CHAN_KEY, []); } catch (err) { try { localStorage.removeItem(CHAN_KEY); } catch (e2) {} }
+      paintChan(false);
+      setSt(1, '频道记录已清空');
+    });
 
     $('#lvsw').addEventListener('click', (e) => {
       e.stopPropagation();

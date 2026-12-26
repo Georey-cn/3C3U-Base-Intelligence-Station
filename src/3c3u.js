@@ -82,63 +82,140 @@
   const unwrap = (v) => (v && typeof v === "object" && ("_rawValue" in v || "_value" in v))
     ? (v._rawValue || v._value) : v;
 
-  function piniaFeed() {
+  // 帖子长什么样：有创建时间，还带发帖人/板块/id 中的任意一个
+  const looksFeed = (x) => !!x && typeof x === "object" &&
+    x.createTime !== undefined && (x.poster || x.channelInfo || x.id);
+
+  function piniaRoot() {
     try {
       const el = document.querySelector("#__nuxt") || document.querySelector("#app") || document.body;
       const app = el && el.__vue_app__;
-      const pinia = app && app.config && app.config.globalProperties
+      const pin = app && app.config && app.config.globalProperties
         && app.config.globalProperties.$pinia;
-      if (!pinia || !pinia.state) return null;
-      const store = unwrap(pinia.state.value.mainFeedsStore);
+      return pin && pin.state ? pin.state.value : null;
+    } catch (e) { return null; }
+  }
+
+  // 不再死认 mainFeedsStore：在整个 Pinia 里找「装着帖子数组」的那个 store
+  function findFeedStore() {
+    const root = piniaRoot();
+    if (!root) return null;
+    const cand = [];
+    const consider = (st, name) => {
+      const s = unwrap(st);
+      if (!s || typeof s !== "object") return;
+      const items = unwrap(s.items);
+      if (!Array.isArray(items)) return;
+      if (items.length && !looksFeed(unwrap(items[0]))) return;
+      cand.push({ s, name: String(name || ""), n: items.length });
+    };
+    consider(root.mainFeedsStore, "mainFeedsStore");
+    try {
+      Object.keys(root).forEach((k) => {
+        if (k === "mainFeedsStore") return;
+        consider(root[k], k);
+      });
+    } catch (e) {}
+    if (!cand.length) return null;
+    cand.sort((x, y) => (y.n - x.n) || ((/feed/i.test(y.name) ? 1 : 0) - (/feed/i.test(x.name) ? 1 : 0)));
+    return cand[0].s;
+  }
+
+  function piniaFeed() {
+    try {
+      const store = findFeedStore();
       if (!store) return null;
+      const items = unwrap(store.items) || [];
       return {
-        items: unwrap(store.items) || [],
-        isFinish: !!unwrap(store.isFinish),
-        requesting: !!unwrap(store.isRequesting)
+        items: items,
+        isFinish: !!(unwrap(store.isFinish) || unwrap(store.isFinish_)) || false,
+        requesting: !!(unwrap(store.isRequesting) || unwrap(store.isLoading)) || false,
+        name: ""
       };
     } catch (e) { return null; }
   }
 
-  // 帖子列表那个滚动容器（Vue 虚拟列表）
-  function pageScroller() {
-    let best = null;
-    try {
-      document.querySelectorAll("div,main,section").forEach((e) => {
-        try {
-          const st = getComputedStyle(e);
-          if ((st.overflowY === "auto" || st.overflowY === "scroll") &&
-              e.scrollHeight > e.clientHeight + 60) {
-            if (!best || e.scrollHeight > best.scrollHeight) best = e;
-          }
-        } catch (err) {}
-      });
-    } catch (e) {}
-    return best;
+  // 页面里所有能滚的东西，按「可滚距离」从大到小排，前几个都试试
+  function scrollables() {
+    const out = [];
+    const take = (e) => {
+      try {
+        const st = getComputedStyle(e);
+        if ((st.overflowY === "auto" || st.overflowY === "scroll") &&
+            e.scrollHeight > e.clientHeight + 40) out.push(e);
+      } catch (err) {}
+    };
+    try { document.querySelectorAll(".vue-recycle-scroller").forEach(take); } catch (e) {}
+    try { document.querySelectorAll("div,main,section,ul").forEach(take); } catch (e) {}
+    out.sort((x, y) => (y.scrollHeight - y.clientHeight) - (x.scrollHeight - x.clientHeight));
+    return out.filter((e, i) => out.indexOf(e) === i).slice(0, 4);
   }
 
+  // 兼容旧名：只要「最像列表」的那一个
+  function pageScroller() { return scrollables()[0] || null; }
+
   // 推页面往下翻一页，等它把新帖子塞进状态，再原样滚回去
-  async function pullOlder() {
-    const sc = pageScroller();
+  async function pullOlder(ms) {
     const st0 = piniaFeed();
-    const n0 = st0 ? st0.items.length : -1;
-    const keep = sc ? sc.scrollTop : 0;
+    const n0 = st0 ? st0.items.length : 0;
+    const cands = scrollables();
+    const keep = cands.map((e) => e.scrollTop);
     const startY = window.scrollY;
-    let grew = false;
-    for (let i = 0; i < 8; i++) {
-      if (sc) {
-        sc.scrollTop = sc.scrollHeight;
-        try { sc.dispatchEvent(new WheelEvent("wheel", { deltaY: 1600, bubbles: true, cancelable: true })); } catch (e) {}
-      } else {
-        try { window.scrollBy(0, 900); } catch (e) {}
-      }
-      await sleep(800);
+    const deadline = Date.now() + (ms || 9000);
+    let grew = false, tries = 0;
+    while (Date.now() < deadline) {
+      tries++;
+      cands.forEach((e) => {
+        try { e.scrollTop = e.scrollHeight; } catch (err) {}
+        try { e.dispatchEvent(new Event("scroll", { bubbles: true })); } catch (err) {}
+        try {
+          e.dispatchEvent(new WheelEvent("wheel", { deltaY: 2400, bubbles: true, cancelable: true }));
+        } catch (err) {}
+      });
+      try { window.scrollTo(0, Math.max(0, document.body.scrollHeight)); } catch (err) {}
+      await sleep(300);
       const st = piniaFeed();
-      if (st && (n0 < 0 ? st.items.length > 0 : st.items.length > n0)) { grew = true; break; }
+      if (st && st.items.length > n0) { grew = true; break; }
+      if (st && st.isFinish) break;
     }
-    if (sc) { try { sc.scrollTop = keep; } catch (e) {} }
-    try { window.scrollTo(0, startY); } catch (e) {}
+    cands.forEach((e, i) => { try { e.scrollTop = keep[i]; } catch (err) {} });
+    try { window.scrollTo(0, startY); } catch (err) {}
     const st = piniaFeed();
-    return { items: st ? st.items : [], grew, fin: !!(st && st.isFinish) };
+    return {
+      items: st ? st.items : [], grew: grew,
+      fin: !!(st && st.isFinish),
+      n: st ? st.items.length : -1, sc: cands.length, tries: tries
+    };
+  }
+
+  // 找不到对应 store 时给个名字，便于自检
+  function feedStoreName() {
+    const root = piniaRoot();
+    const t = findFeedStore();
+    if (!root || !t) return "";
+    try {
+      const keys = Object.keys(root);
+      for (let i = 0; i < keys.length; i++) if (unwrap(root[keys[i]]) === t) return keys[i];
+    } catch (e) {}
+    return "?";
+  }
+
+  // 点版本号就复制一份自检信息，方便对问题
+  function selfReport() {
+    const f = piniaFeed();
+    const sc = scrollables().map((e) => ({
+      cls: String(e.className || "").slice(0, 40),
+      h: e.scrollHeight, vh: e.clientHeight
+    }));
+    let dbg = [];
+    try { dbg = (JSON.parse(localStorage.getItem("i3c_dbg_v1") || "[]")).slice(-6); } catch (e) {}
+    return {
+      ver: VER, url: location.href,
+      store: feedStoreName(),
+      items: f ? f.items.length : -1, fin: f ? f.isFinish : null, req: f ? f.requesting : null,
+      scrollers: sc, chan: chan.length, end: chanEnd, dry: chanDry, page: chanPageN,
+      live: liveOn, end2: chanEnd, dbg: dbg
+    };
   }
 
   function bootstrap(log) {
@@ -1168,6 +1245,7 @@
   const CHAN_MAX = 400;
   const chan = [];
   const chanSeen = new Set();
+  let chanPageN = 0;                // 页面已加载到第几条（状态行用，不是去重集合）
   let chanDry = 0;                  // 连续翻了几次没碰到新命中
   let chanEnd = false;
   let chanLoading = false;
@@ -1234,17 +1312,20 @@
     const say = typeof log === "function" ? log : () => {};
     if (!bootstrap(say)) return 0;
     chanLoading = true;
-    let added = 0;
+    let added = 0, fails = 0;
     try {
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 4; i++) {
         if (!liveOn) break;
-        const r = await pullOlder();
+        const r = await pullOlder(chanDry ? 12000 : 9000);   // 空翻时多给点时间
         const n = chanAddFeeds(r.items);
         added += n;
-        dbgPush({ t: Date.now(), k: "more", got: r.items.length, add: n, grew: r.grew, fin: r.fin });
-        if (r.fin || !r.grew) { chanEnd = true; break; }
-        if (added >= 6) break;
-        await sleep(120);
+        dbgPush({ t: Date.now(), k: "more", got: r.n, add: n, grew: r.grew, fin: r.fin, sc: r.sc, tries: r.tries });
+        chanPageN = r.n;
+        if (r.fin) { chanEnd = true; break; }
+        if (!r.grew) { fails++; if (fails >= 2) { chanEnd = true; break; } }
+        else fails = 0;
+        if (added >= 8) break;
+        await sleep(100);
       }
     } finally { chanLoading = false; }
     return added;
@@ -1752,7 +1833,7 @@
             </div>
           </details>
         </div>
-        <div class="ft" id="ft">3C3U 基地情报站 · <b>v${VER}</b></div>
+        <div class="ft" id="ft" title="点一下复制自检信息">3C3U 基地情报站 · <b>v${VER}</b></div>
       </div>`;
 
     const $ = (s) => root.querySelector(s);
@@ -1922,9 +2003,16 @@
     const paintChan = (anchor) => {
       const h0 = feed1.scrollHeight, t0 = feed1.scrollTop;
       feed1.textContent = '';
-      const top = el('div', 'top' + (chanEnd || !liveOn ? ' blank' : ' act'),
-        chanEnd ? '这里已经到头了' : (liveOn ? '上滑加载更早的情报…' : '已暂停，点「开始」继续'));
-      if (!chanEnd && liveOn) top.addEventListener('click', () => more());
+      const oldTs = chan.length ? chan[chan.length - 1].ts : 0;
+      const stat = (chanPageN ? ' · 页面 ' + chanPageN + ' 条' : '') +
+        (oldTs ? ' · 最早 ' + fmt(new Date(oldTs)) : '');
+      const head = chanEnd ? '这里已经到头了，点一下再试'
+        : (liveOn ? (chanLoading ? '正在往更早翻…' : '上滑加载更早的情报…') : '已暂停，点「开始」继续');
+      const top = el('div', 'top' + (chanEnd || !liveOn ? ' blank' : ' act'), head + stat);
+      if (liveOn) top.addEventListener('click', () => {
+        if (chanEnd) { chanEnd = false; chanDry = 0; }     // 到头了也给一次重试机会
+        more();
+      });
       feed1.appendChild(top);
       if (!chan.length) {
         feed1.appendChild(el('div', 'empty', '还没筛到有价值的帖子。\n新帖一到就自动出现在这里。'));
@@ -2103,6 +2191,18 @@
       if (liveOn) { liveStop(); setSt(1, '已暂停'); }
       else { liveStart(); setSt(1, ''); }
       paintChan(false);          // 顶部提示跟着变：暂停后不再提示「上滑加载」
+    });
+
+    // 点最底下那行版本号 = 复制自检信息，出问题直接把它发给我
+    $('#ft').addEventListener('click', (e) => {
+      e.stopPropagation();
+      let t = '';
+      try { t = JSON.stringify(selfReport(), null, 1); } catch (err) { t = '自检失败：' + err; }
+      copyText(t, $('#ft'));
+      $('#ft').textContent = '自检信息已复制，粘贴发给作者即可';
+      setTimeout(() => {
+        $('#ft').innerHTML = '3C3U 基地情报站 · <b>v' + VER + '</b>';
+      }, 2600);
     });
 
     // 聊天单独一个开关：只是不抓 3c3u.info，频道那边照常

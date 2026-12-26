@@ -2,7 +2,7 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.10
+// @version      0.8.11
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.10';
+  const VER = '0.8.11';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -1763,7 +1763,7 @@
         .mhd b{font-size:13px;letter-spacing:.3px}
         .mhd .sub{margin-left:auto;font-size:10.5px;color:#8d9096}
         .mhd .sw{font-size:10.5px;cursor:pointer;color:#6fb4ff;padding:0 2px;user-select:none}
-        .ft{padding:7px 12px 9px;font-size:10.5px;color:#6b6e75;text-align:center;
+        .ft{padding:7px 12px 9px;font-size:10.5px;color:#8d9096;text-align:center;
             border-top:1px solid #222327;background:#161719;flex:0 0 auto;user-select:none}
         .ft b{color:#8d9096;font-weight:600}
         .dot{width:7px;height:7px;border-radius:50%;background:#4a4c52;flex:0 0 auto}
@@ -1771,9 +1771,9 @@
         .feed{height:198px;overflow:auto;background:#0c0d0e;border:1px solid #222327;
               border-radius:10px;padding:6px}
         .feed.short{height:148px}
-        .top{text-align:center;font-size:10.5px;color:#6b6e75;padding:4px 0 6px;user-select:none}
+        .top{text-align:center;font-size:10.5px;color:#8d9096;padding:4px 0 6px;user-select:none}
         .top.act{cursor:pointer;color:#6fb4ff}
-        .top.blank{padding:8px 0 10px;line-height:1.6;color:#5c5f66}
+        .top.blank{padding:8px 0 10px;line-height:1.6;color:#8d9096}
         .it{background:#191a1d;border:1px solid #26272b;border-radius:9px;padding:7px 8px;margin-bottom:6px}
         .ih{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#8d9096}
         .ih .dl{margin-left:auto;color:#4d5057;font-size:13px;line-height:1;padding:0 2px;
@@ -1792,7 +1792,7 @@
         .ia{margin-top:5px;display:flex;gap:10px;flex-wrap:wrap}
         .ia a,.ia button{font:10.5px/1 inherit;color:#6fb4ff;background:none;border:0;padding:1px 0;
                          cursor:pointer;text-decoration:none;font-family:inherit}
-        .empty{font-size:11px;color:#6b6e75;text-align:center;padding:20px 8px;line-height:1.8;white-space:pre-wrap}
+        .empty{font-size:11px;color:#8d9096;text-align:center;padding:20px 8px;line-height:1.8;white-space:pre-wrap}
         .exp{margin-top:8px}
         .row{display:flex;align-items:center;gap:7px;margin-bottom:6px}
         .row .lbl{flex:0 0 26px;font-size:10.5px;color:#8d9096}
@@ -2099,9 +2099,10 @@
       const atBottom = h0 - t0 - feed1.clientHeight < 24;   // 原本就贴在底部（看最新）
       feed1.textContent = '';
       const oldTs = chan.length ? chan[chan.length - 1].ts : 0;
-      // 顶行只说三件事：正在加载 / 真的到头了 / 已暂停；其余时候整行不占位置
+      // 顶行只说三件事：正在加载 / 真的到头了 / 已暂停（空列表时才提「点开始」）；其余时候整行不占位置
       const head = chanEnd ? '这里已经到头了'
-        : (liveOn ? (chanLoading ? '加载中…' : '') : '已暂停，点「开始」继续');
+        : (liveOn ? (chanLoading ? '加载中…' : '')
+          : (chan.length ? '' : '已暂停，点「开始」继续'));
       const top = el('div', 'top' + (chanEnd || !liveOn ? ' blank' : ' act'), head);
       if (!head) top.style.display = 'none';
       if (liveOn) top.addEventListener('click', () => {

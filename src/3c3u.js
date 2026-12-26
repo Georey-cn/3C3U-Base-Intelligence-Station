@@ -864,8 +864,9 @@
   let liveUiChat = null;           // 有新聊天命中时通知面板
   let liveUnread = 0;
 
-  // 面板里出现过的聊天情报留一份，供右上角「历史记录」翻看和管理
+  // 聊天筛到的记录就留在面板里显示，另存一份在本地，关掉再开也还在
   const CHATLOG_KEY = 'i3c_chatlog_v1';
+  const CHATKILL_KEY = 'i3c_chatkill_v1';
   const CHATLOG_MAX = 2000;
   function clogGet() {
     const d = STORE.get(CHATLOG_KEY, null);
@@ -874,7 +875,28 @@
   function clogSet(a) {
     try { STORE.set(CHATLOG_KEY, a.length > CHATLOG_MAX ? a.slice(-CHATLOG_MAX) : a); } catch (e) {}
   }
+
+  // 手动删掉的单条聊天：记进黑名单，之后再收到同一条也不收
+  const chatKill = new Set();
+  function chatKillBoot() {
+    const k = STORE.get(CHATKILL_KEY, null);
+    if (Array.isArray(k)) k.forEach((x) => { if (x) chatKill.add(String(x)); });
+  }
+  function chatKillSave() {
+    const a = Array.from(chatKill);
+    try { STORE.set(CHATKILL_KEY, a.length > 1500 ? a.slice(-1500) : a); } catch (e) {}
+  }
+  function chatDel(k) {
+    if (!k) return;
+    chatKill.add(k);
+    chatKillSave();
+    clogSet(clogGet().filter((r) => r.k !== k));
+    for (let i = live.length - 1; i >= 0; i--) if (live[i].key === k) live.splice(i, 1);
+    liveSave();
+  }
+
   function clogAdd(item) {
+    if (!item || !item.key || chatKill.has(item.key)) return;
     const a = clogGet();
     if (a.length && a[a.length - 1].k === item.key) return;
     a.push({ k: item.key, ts: item.ts, name: item.name, text: item.text,
@@ -895,6 +917,7 @@
   }
 
   function livePush(item) {
+    if (chatKill.has(item.key)) return false;
     if (live.some((x) => x.key === item.key)) return false;
     live.push(item);
     if (live.length > LIVE_MAX) live.splice(0, live.length - LIVE_MAX);
@@ -1719,25 +1742,9 @@
         .mhd b{font-size:13px;letter-spacing:.3px}
         .mhd .sub{margin-left:auto;font-size:10.5px;color:#8d9096}
         .mhd .sw{font-size:10.5px;cursor:pointer;color:#6fb4ff;padding:0 2px;user-select:none}
-        .mhd .hi{font-size:12px;cursor:pointer;color:#8d9096;padding:0 1px;user-select:none;line-height:1}
-        .mhd .hi:hover{color:#e9e9ea}
         .ft{padding:7px 12px 9px;font-size:10.5px;color:#6b6e75;text-align:center;
             border-top:1px solid #222327;background:#161719;flex:0 0 auto;user-select:none}
         .ft b{color:#8d9096;font-weight:600}
-        .hist{margin:0 0 7px;background:#17181b;border:1px solid #26272b;border-radius:9px;padding:7px 8px}
-        .hist .hh{display:flex;align-items:center;font-size:11.5px;color:#c9cace;margin-bottom:5px}
-        .hist .hh span{margin-left:auto;cursor:pointer;color:#8d9096;padding:0 2px}
-        .hist .hh span:hover{color:#e9e9ea}
-        .hist .hl{max-height:132px;overflow:auto}
-        .hist .hd2{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#b9bbc1;
-                   padding:3px 2px;border-bottom:1px dashed #24252a}
-        .hist .hd2 b{font-size:11px;color:#e9e9ea}
-        .hist .hd2 i{font-style:normal;color:#6b6e75}
-        .hist .hd2 em{margin-left:auto;font-style:normal;color:#6fb4ff;cursor:pointer;padding:0 3px}
-        .hist .hd2 em.del{color:#ff7a52}
-        .hist .hf{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:10.5px;color:#6b6e75}
-        .hist .hf button{font:10.5px/1 inherit;font-family:inherit;color:#ff7a52;background:none;
-                         border:1px solid #4a2b22;border-radius:6px;padding:3px 7px;cursor:pointer}
         .dot{width:7px;height:7px;border-radius:50%;background:#4a4c52;flex:0 0 auto}
         .dot.on{background:#38d06a;box-shadow:0 0 0 3px rgba(56,208,106,.15)}
         .feed{height:198px;overflow:auto;background:#0c0d0e;border:1px solid #222327;
@@ -1851,13 +1858,8 @@
             <div class="mhd">
               <span class="dot" id="d2"></span><b>3C3U.info</b>
               <span class="sub" id="c2st">聊天 · 0 条</span>
+              <span class="sw" id="c2clr" style="display:none">清空</span>
               <span class="sw" id="chsw">暂停</span>
-              <span class="hi" id="hist" title="历史记录">◷</span>
-            </div>
-            <div class="hist" id="hbox" style="display:none">
-              <div class="hh">历史记录<span id="hclose">×</span></div>
-              <div class="hl" id="hlist"></div>
-              <div class="hf"><button id="hclear">清空全部</button><span id="hstat"></span></div>
             </div>
             <div class="feed short" id="c2list"></div>
             <div class="exp">
@@ -2154,8 +2156,9 @@
       if (feed1.scrollTop < 60 && !chanEnd) more();
     });
 
-    /* ---------------- 聊天列表 ---------------- */
-    let histView = null;         // 回看某一天时用：{day, items}
+    /* ---------------- 聊天列表（记录就在框里，旧在上、新在下） ---------------- */
+    let chatInit = false;
+    const CHAT_SHOW_MAX = 200;
 
     const cardChat = (x) => {
       const it = el('div', 'it');
@@ -2163,6 +2166,14 @@
       h.appendChild(el('b', '', x.name || '匿名'));
       h.appendChild(el('span', 'tm', tshort(x.ts)));
       h.appendChild(el('span', 'sc', String(x.score)));
+      const dl = el('span', 'dl', '×');
+      dl.title = '删除这条（以后收到也不再显示）';
+      dl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        chatDel(x.k);
+        paintChat();
+      });
+      h.appendChild(dl);
       it.appendChild(h);
       it.appendChild(el('div', 'tx', x.text || ''));
       if (x.coords && x.coords.length) {
@@ -2177,85 +2188,34 @@
     };
 
     const paintChat = () => {
-      const atTop = feed2.scrollTop < 10;
+      const h0 = feed2.scrollHeight, t0 = feed2.scrollTop;
+      const atBottom = h0 - t0 - feed2.clientHeight < 24;
       feed2.textContent = '';
-      if (histView) {                       // 回看模式：整列换成那一天
-        const back = el('div', 'top act', '正在回看 ' + histView.day + ' · ' +
-          histView.items.length + ' 条，点这里回到实时');
-        back.addEventListener('click', () => { histView = null; paintChat(); });
-        feed2.appendChild(back);
-        histView.items.slice().sort((a, b) => b.ts - a.ts).forEach((x) => feed2.appendChild(cardChat(x)));
-        $('#c2st').textContent = '回看 · ' + histView.items.length + ' 条';
-        if (atTop) feed2.scrollTop = 0;
-        return;
-      }
-      // 每次打开默认空白：只显示本次这一轮新筛到的，不把上次的捞出来
-      const mine = live.filter((x) => x.src === 'chat' && x.sess === SESS);
-      const items = mine.slice().sort((a, b) => b.ts - a.ts).slice(0, 60);
+      // 记录直接长在框里，不另开抽屉：按时间旧在上、新在下
+      const all = clogGet().filter((r) => !chatKill.has(r.k));
+      const sorted = all.slice().sort((a, b) => a.ts - b.ts);   // 旧→新
+      const items = sorted.slice(-CHAT_SHOW_MAX);
       if (!items.length) {
         feed2.appendChild(el('div', 'empty', chatOn
-          ? '本次打开还没筛到有价值的聊天。\n3c3u.info 的话会实时出现在这里。'
-          : '聊天监听已暂停，点右上「开始」继续。\n以前筛到的在右上角 ◷ 里。'));
+          ? '还没筛到有价值的聊天。\n3c3u.info 上一出现就写在这里。'
+          : '聊天监听已暂停，点右上「开始」继续。'));
+      } else {
+        items.forEach((x) => feed2.appendChild(cardChat(x)));
+        if (!chatInit) { chatInit = true; feed2.scrollTop = feed2.scrollHeight; }  // 首次打开停在最新
+        else if (atBottom) feed2.scrollTop = feed2.scrollHeight;                  // 原本贴着底部就跟着最新
+        else feed2.scrollTop = t0;                                               // 正在看旧的：位置不动
       }
-      items.forEach((x) => feed2.appendChild(cardChat(x)));
-      if (atTop) feed2.scrollTop = 0;
-      $('#c2st').textContent = '聊天 · ' + mine.length + ' 条';
+      $('#c2st').textContent = '聊天 · ' + all.length + ' 条';
+      $('#c2clr').style.display = all.length ? '' : 'none';
     };
 
-    /* ---------------- 历史记录（右上角 ◷） ---------------- */
-    const paintHist = () => {
-      const box = $('#hlist');
-      box.textContent = '';
-      const a = clogGet();
-      const byDay = new Map();
-      a.forEach((r) => {
-        const day = dayStr(r.ts);
-        if (!byDay.has(day)) byDay.set(day, []);
-        byDay.get(day).push(r);
-      });
-      $('#hstat').textContent = a.length ? ('共 ' + a.length + ' 条 / ' + byDay.size + ' 天') : '还没有记录';
-      if (!a.length) {
-        box.appendChild(el('div', 'empty', '还没有历史记录。\n筛到的聊天会自动留在这里。'));
-        return;
-      }
-      Array.from(byDay.keys()).sort().reverse().forEach((day) => {
-        const rows = byDay.get(day);
-        const line = el('div', 'hd2');
-        line.appendChild(el('b', '', day));
-        line.appendChild(el('i', '', rows.length + ' 条'));
-        const look = el('em', '', '查看');
-        look.addEventListener('click', () => {
-          histView = { day: day, items: rows };
-          $('#hbox').style.display = 'none';
-          paintChat();
-        });
-        const del = el('em', 'del', '删除');
-        del.addEventListener('click', () => {
-          clogSet(clogGet().filter((r) => dayStr(r.ts) !== day));
-          if (histView && histView.day === day) histView = null;
-          paintHist();
-          paintChat();
-        });
-        line.appendChild(look);
-        line.appendChild(del);
-        box.appendChild(line);
-      });
-    };
-
-    $('#hist').addEventListener('click', (e) => {
+    // 清空聊天这栏的所有记录（连本地存档一起清）
+    $('#c2clr').addEventListener('click', (e) => {
       e.stopPropagation();
-      const b = $('#hbox');
-      const open = b.style.display !== 'none';
-      b.style.display = open ? 'none' : 'block';
-      if (!open) paintHist();
-    });
-    $('#hclose').addEventListener('click', () => { $('#hbox').style.display = 'none'; });
-    $('#hclear').addEventListener('click', () => {
-      if (!clogGet().length) return;
       clogSet([]);
-      histView = null;
-      paintHist();
+      chatInit = false;
       paintChat();
+      setSt(2, '聊天记录已清空');
     });
 
     /* ---------------- 监听状态 ---------------- */
@@ -2497,6 +2457,7 @@
     /* ---------------- 起跑 ---------------- */
     chanBoot();
     liveBoot();
+    chatKillBoot();
     if (p0.live !== false) liveStart();   // 先起跑再画：顶部提示要按 liveOn 决定显示「上滑加载」还是「已暂停」
     if (p0.chat !== false) chatGo();      // 聊天流单独起，和频道互不影响
     paintChan();

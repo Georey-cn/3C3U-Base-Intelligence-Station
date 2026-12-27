@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.8.14"
+VERSION = "0.8.15"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -114,15 +114,15 @@ def build_loader():
   var K='i3c_src_v2',U=[__URLS__],c=localStorage.getItem(K);
   function ver(t){var m=/@version\s+([0-9.]+)/.exec(t);return m?m[1]:'0'}
   function gt(p,q){p=p.split('.');q=q.split('.');for(var j=0;j<3;j++){var x=+p[j]||0,y=+q[j]||0;if(x!==y)return x>y}return false}
-  var ran=false,done=false,b='',bv='0';
+  var ran=false,done=false,b='',bv='0',gr=0;
   function go(t){if(ran)return;ran=true;
     try{(0,eval)(t)}catch(e){alert('3C3U 脚本执行失败：'+(e&&e.message||e))}}
-  function decide(){if(done)return;done=true;
+  function decide(){if(done)return;done=true;if(gr){clearTimeout(gr);gr=0}
     if(!b){if(c)go(c);else{alert('脚本加载失败，请检查网络后重试。')}return}
     if(!c||gt(bv,ver(c)))go(b);else go(c)}
   function got(t){if(!t)return;var v=ver(t);
     if(!b||gt(v,bv)){b=t;bv=v;localStorage.setItem(K,t)}
-    if(!done)decide()}
+    if(!gr)gr=setTimeout(decide,1200)}
   function get(u){return new Promise(function(res){
     var a=new AbortController(),t=setTimeout(function(){a.abort();res('')},6000);
     fetch(u,{cache:'no-store',signal:a.signal})

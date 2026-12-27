@@ -2,7 +2,7 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.16
+// @version      0.8.17
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.16';
+  const VER = '0.8.17';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -323,9 +323,22 @@
   })();
   const KW_B_DEF = '# 词条一经出现即排除整条\n' + CFG.drop.join('、');
 
-  const kwRaw = (which) => {
-    const v = pref()[which === 'b' ? 'kwB' : 'kwW'];
-    return (typeof v === 'string' && v.trim()) ? v : (which === 'b' ? KW_B_DEF : KW_W_DEF);
+  // 两套独立的词表：c = 频道帖子，h = 聊天；存储键各自独立
+  const KW_KEY = {
+    c: { w: 'kw1W', b: 'kw1B' },   // 兼容旧版：只有 kwW/kwB 时，视为频道词表
+    h: { w: 'kw2W', b: 'kw2B' }
+  };
+
+  const kwText = (key, def) => {
+    const p = pref();
+    let v = p[key];
+    if (!(typeof v === 'string' && v.trim()) && key === 'kw1W' && typeof p.kwW === 'string') v = p.kwW;
+    if (!(typeof v === 'string' && v.trim()) && key === 'kw1B' && typeof p.kwB === 'string') v = p.kwB;
+    return (typeof v === 'string' && v.trim()) ? v : def;
+  };
+  const kwRaw = (scope, which) => {
+    const k = KW_KEY[scope === 'h' ? 'h' : 'c'][which === 'b' ? 'b' : 'w'];
+    return kwText(k, which === 'b' ? KW_B_DEF : KW_W_DEF);
   };
 
   // 解析：每行一条，# 注释、空行忽略；逗号/顿号/分号/空格分隔；词后可用 =数字 指定权重
@@ -349,17 +362,24 @@
     return out;
   };
 
-  let KW = null;                     // 解析结果缓存，词表一改就清掉
-  const kwGet = () => {
-    if (KW) return KW;
-    KW = { white: parseKW(kwRaw('w')), black: parseKW(kwRaw('b')).map((x) => x.w) };
-    return KW;
+  const KWC = { c: null, h: null };    // 解析结果缓存，对应词表一改就清掉
+  const kwGet = (scope) => {
+    const s = scope === 'h' ? 'h' : 'c';
+    if (KWC[s]) return KWC[s];
+    KWC[s] = {
+      white: parseKW(kwRaw(s, 'w')),
+      black: parseKW(kwRaw(s, 'b')).map((x) => x.w)
+    };
+    return KWC[s];
   };
-  const kwReset = () => { KW = null; };
+  const kwReset = (scope) => {
+    if (scope === 'c' || scope === 'h') KWC[scope] = null;
+    else { KWC.c = null; KWC.h = null; }
+  };
 
-  function scoreText(text) {
+  function scoreText(text, scope) {
     if (!text) return -99;
-    const kw = kwGet();
+    const kw = kwGet(scope);
     for (const w of kw.black) if (text.indexOf(w) >= 0) return -99;
     let s = 0;
     for (const it of kw.white) if (text.indexOf(it.w) >= 0) s += it.s;
@@ -880,7 +900,7 @@
     });
     if (!list.length) return { total: 0, segs: [] };
     const rows = list.map((r, i) => ({
-      i, id: r[0], ts: r[1], name: r[2], text: r[3], score: scoreText(r[3])
+      i, id: r[0], ts: r[1], name: r[2], text: r[3], score: scoreText(r[3], 'h')
     }));
     const used = {};
     const segs = [];
@@ -996,7 +1016,7 @@
   // 带坐标、或者过线的才算情报；其余当闲聊丢掉
   function liveJudge(text, isChat) {
     const coords = findCoords(text);
-    const score = scoreText(text);
+    const score = scoreText(text, isChat ? 'h' : 'c');
     const line = isChat ? CFG.chatThreshold : CFG.threshold;
     if (!coords.length && score < line) return null;
     return { coords, score };
@@ -1187,17 +1207,20 @@
 
     doc.text('判定标准（本包如何筛选的）', { size: 32, bold: true });
     doc.gap(6);
-    const kwGroups = {};
-    kwGet().white.forEach((it) => (kwGroups[it.s] = kwGroups[it.s] || []).push(it.w));
-    const kwLine = Object.keys(kwGroups).map(Number).sort((a, b) => b - a)
-      .map((v) => '+' + v + ' ' + kwGroups[v].join('/')).join('，');
+    const kwLineOf = (scope) => {
+      const g = {};
+      kwGet(scope).white.forEach((it) => (g[it.s] = g[it.s] || []).push(it.w));
+      return Object.keys(g).map(Number).sort((a, b) => b - a)
+        .map((v) => '+' + v + ' ' + g[v].join('/')).join('，') || '（空）';
+    };
     [
-      '· 白名单词加权：' + (kwLine || '（空）') + '。',
+      '· 频道白名单加权：' + kwLineOf('c') + '。',
       '· 正文里出现成对数字（如 880000 960000）再 +6。',
       '· 负向词（' + CFG.negative.slice(0, 6).join('/') + '…）每个 −2；正文不足 6 字 −3。',
-      '· 「' + kwGet().black.slice(0, 3).join('/') + '」这类词一经出现，整条直接剔除。',
+      '· 频道黑名单「' + kwGet('c').black.slice(0, 3).join('/') + '」这类词一经出现，整条直接剔除。',
       '· 过线分数：帖子 ' + CFG.threshold + ' 分，一个包最多 ' + CFG.maxPosts + ' 条。'
     ].concat(res.sources.info ? [
+      '· 聊天用单独一套词表（白名单：' + kwLineOf('h') + '；黑名单：' + kwGet('h').black.slice(0, 3).join('/') + '）。',
       '· 聊天按 ' + CFG.chatThreshold + ' 分过线（聊天口语化，线放低），每段带前后各 3 条上下文，并附同玩家更早的发言。'
     ] : []).forEach((t) => doc.text(t, { size: 23, lh: 40 }));
     doc.gap(20);
@@ -1883,6 +1906,9 @@
         .kw{border-top:1px solid #222327;padding:9px 12px 12px}
         .kw summary{font-size:11px;color:#6fb4ff;cursor:pointer;outline:none;user-select:none}
         .kwf{display:flex;flex-direction:column;gap:5px;margin-top:7px}
+        .kwsec{margin-top:9px;padding-top:7px;border-top:1px dashed #2a2c31;font-size:11px;
+               font-weight:600;color:#b9bcc2;letter-spacing:.2px}
+        .kwf > .kwsec:first-child{margin-top:0;padding-top:0;border-top:0}
         .kwt{font-size:11px;color:#c9cace}
         .kwt .sub{font-size:10.5px;color:#8d9096;margin-left:3px}
         .kwt textarea{display:block;width:100%;box-sizing:border-box;height:66px;margin-top:4px;
@@ -1988,28 +2014,49 @@
           <details class="kw" id="kwwrap">
             <summary>关键词库</summary>
             <div class="kwf">
+              <div class="kwsec">频道 · 3C3U|禁止广告#</div>
               <div class="kwt">白名单<span class="sub">（命中即参与筛选）</span>
-                <textarea id="kw-w" spellcheck="false" readonly></textarea>
+                <textarea id="kw1-w" spellcheck="false" readonly></textarea>
               </div>
               <div class="kwb">
-                <button id="kw-w-e" class="pri">编辑</button>
-                <button id="kw-w-i">导入 TXT</button>
-                <button id="kw-w-r">恢复默认</button>
+                <button id="kw1-w-e" class="pri">编辑</button>
+                <button id="kw1-w-i">导入 TXT</button>
+                <button id="kw1-w-r">恢复默认</button>
               </div>
               <div class="kwt">黑名单<span class="sub">（出现即排除）</span>
-                <textarea id="kw-b" spellcheck="false" readonly></textarea>
+                <textarea id="kw1-b" spellcheck="false" readonly></textarea>
               </div>
               <div class="kwb">
-                <button id="kw-b-e" class="pri">编辑</button>
-                <button id="kw-b-i">导入 TXT</button>
-                <button id="kw-b-r">恢复默认</button>
+                <button id="kw1-b-e" class="pri">编辑</button>
+                <button id="kw1-b-i">导入 TXT</button>
+                <button id="kw1-b-r">恢复默认</button>
               </div>
+
+              <div class="kwsec">聊天 · 3c3u.info</div>
+              <div class="kwt">白名单<span class="sub">（命中即参与筛选）</span>
+                <textarea id="kw2-w" spellcheck="false" readonly></textarea>
+              </div>
+              <div class="kwb">
+                <button id="kw2-w-e" class="pri">编辑</button>
+                <button id="kw2-w-i">导入 TXT</button>
+                <button id="kw2-w-r">恢复默认</button>
+              </div>
+              <div class="kwt">黑名单<span class="sub">（出现即排除）</span>
+                <textarea id="kw2-b" spellcheck="false" readonly></textarea>
+              </div>
+              <div class="kwb">
+                <button id="kw2-b-e" class="pri">编辑</button>
+                <button id="kw2-b-i">导入 TXT</button>
+                <button id="kw2-b-r">恢复默认</button>
+              </div>
+
               <div class="kwst" id="kw-st"></div>
               <div class="kwnote">
+                <b>两套词表互不影响</b>　频道与聊天各自独立判定，改动其一不会影响另一栏。
                 <b>TXT 格式说明</b>　每行一条，一行内可写多个词，以英文逗号、中文逗号、顿号或空格分隔；
                 以 # 开头的整行为注释，空行自动忽略。白名单中的词可在其后以“=”标注权重，例如 龙蛋=2；
                 未标注者按 5 分计，与帖子入选线相同，即单独出现一次即可入选。黑名单中的词一经出现即被排除，
-                不参与计分。两份词表须分别导入，导入后立即生效，已收录的记录不受影响。
+                不参与计分。四份词表须分别导入，导入后立即生效，已收录的记录不受影响。
               </div>
             </div>
           </details>
@@ -2458,91 +2505,95 @@
       }
     });
 
-    /* ---------------- 关键词库（白/黑名单，可编辑、可导入 TXT） ---------------- */
-    const kwW = $('#kw-w'), kwB = $('#kw-b'), kwSt = $('#kw-st');
+    /* ---------------- 关键词库（频道 / 聊天 各一套白黑名单） ---------------- */
+    const kwSt = $('#kw-st');
     const kwSay = (t) => { kwSt.textContent = t || ''; };
-    kwW.value = kwRaw('w');
-    kwB.value = kwRaw('b');
+    const KW_NAME = { c: '频道', h: '聊天' };
 
-    // 编辑 / 保存：只影响此后的判定，已收录的记录不回改
-    const kwBind = (ta, btn, which) => {
+    // 一张表 = 面板元素 + 作用域 + 白/黑
+    const KW_TBL = [
+      { ta: $('#kw1-w'), edit: $('#kw1-w-e'), imp: $('#kw1-w-i'), rst: $('#kw1-w-r'), scope: 'c', kind: 'w' },
+      { ta: $('#kw1-b'), edit: $('#kw1-b-e'), imp: $('#kw1-b-i'), rst: $('#kw1-b-r'), scope: 'c', kind: 'b' },
+      { ta: $('#kw2-w'), edit: $('#kw2-w-e'), imp: $('#kw2-w-i'), rst: $('#kw2-w-r'), scope: 'h', kind: 'w' },
+      { ta: $('#kw2-b'), edit: $('#kw2-b-e'), imp: $('#kw2-b-i'), rst: $('#kw2-b-r'), scope: 'h', kind: 'b' }
+    ];
+    const kwKeyOf = (t) => KW_KEY[t.scope][t.kind];
+    const kwLabel = (t) => KW_NAME[t.scope] + (t.kind === 'b' ? '黑名单' : '白名单');
+
+    const kwFill = (t) => { t.ta.value = kwRaw(t.scope, t.kind); };
+    KW_TBL.forEach(kwFill);
+
+    const kwSave = (t, txt) => {
+      const patch = {};
+      patch[kwKeyOf(t)] = txt;
+      setPref(patch);
+      kwReset(t.scope);
+      t.ta.value = kwRaw(t.scope, t.kind);
+    };
+
+    KW_TBL.forEach((t) => {
       let editing = false;
-      btn.addEventListener('click', () => {
+
+      // 编辑 → 保存
+      t.edit.addEventListener('click', () => {
         if (!editing) {
           editing = true;
-          ta.readOnly = false;
-          ta.focus();
-          ta.setSelectionRange(ta.value.length, ta.value.length);
-          btn.textContent = '保存';
-          kwSay('编辑中，改完点「保存」生效。');
+          t.ta.readOnly = false;
+          t.ta.focus();
+          t.ta.setSelectionRange(t.ta.value.length, t.ta.value.length);
+          t.edit.textContent = '保存';
+          kwSay('正在编辑' + kwLabel(t) + '，改完点「保存」生效。');
           return;
         }
-        const items = parseKW(ta.value);
+        const items = parseKW(t.ta.value);
         if (!items.length) { kwSay('内容为空或全部是注释行，未保存。'); return; }
         editing = false;
-        ta.readOnly = true;
-        btn.textContent = '编辑';
-        const patch = {};
-        patch[which === 'b' ? 'kwB' : 'kwW'] = ta.value;
-        setPref(patch);
-        kwReset();
-        ta.value = kwRaw(which);
-        kwSay('已保存 ' + items.length + ' 个词，新帖按新词表判定；已收录的记录不变。');
+        t.ta.readOnly = true;
+        t.edit.textContent = '编辑';
+        kwSave(t, t.ta.value);
+        kwSay(kwLabel(t) + '已保存 ' + items.length + ' 个词，此后按新词表判定；已收录的记录不变。');
       });
-    };
-    kwBind(kwW, $('#kw-w-e'), 'w');
-    kwBind(kwB, $('#kw-b-e'), 'b');
 
-    // 导入 TXT：读文件 → 直接生效
-    const kwImport = (ta, which) => {
-      const inp = document.createElement('input');
-      inp.type = 'file';
-      inp.accept = '.txt,text/plain';
-      inp.style.display = 'none';
-      document.body.appendChild(inp);
-      inp.addEventListener('change', () => {
-        const f = inp.files && inp.files[0];
-        if (!f) { inp.remove(); return; }
-        const fr = new FileReader();
-        fr.onload = () => {
-          const txt = String(fr.result || '');
-          const items = parseKW(txt);
-          if (!items.length) {
-            kwSay('「' + f.name + '」里没有读到词条（空文件或全是注释）。');
-          } else {
-            ta.value = txt.trim();
-            ta.readOnly = true;
-            const patch = {};
-            patch[which === 'b' ? 'kwB' : 'kwW'] = ta.value;
-            setPref(patch);
-            kwReset();
-            kwSay('已从「' + f.name + '」导入 ' + items.length + ' 个词并生效。');
-          }
-          inp.remove();
-        };
-        fr.onerror = () => { kwSay('读取文件失败。'); inp.remove(); };
-        fr.readAsText(f, 'utf-8');
+      // 导入 TXT → 直接生效
+      t.imp.addEventListener('click', () => {
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        inp.accept = '.txt,text/plain';
+        inp.style.display = 'none';
+        document.body.appendChild(inp);
+        inp.addEventListener('change', () => {
+          const f = inp.files && inp.files[0];
+          if (!f) { inp.remove(); return; }
+          const fr = new FileReader();
+          fr.onload = () => {
+            const txt = String(fr.result || '');
+            const items = parseKW(txt);
+            if (!items.length) {
+              kwSay('「' + f.name + '」里没有读到词条（空文件或全是注释）。');
+            } else {
+              editing = false;
+              t.ta.readOnly = true;
+              t.edit.textContent = '编辑';
+              kwSave(t, txt.trim());
+              kwSay('已从「' + f.name + '」导入 ' + items.length + ' 个词到' + kwLabel(t) + '并生效。');
+            }
+            inp.remove();
+          };
+          fr.onerror = () => { kwSay('读取文件失败。'); inp.remove(); };
+          fr.readAsText(f, 'utf-8');
+        });
+        inp.click();
       });
-      inp.click();
-    };
-    $('#kw-w-i').addEventListener('click', () => kwImport(kwW, 'w'));
-    $('#kw-b-i').addEventListener('click', () => kwImport(kwB, 'b'));
 
-    // 恢复默认（内置词库）
-    const kwResetBtns = (ta, btn, editBtn, which) => {
-      btn.addEventListener('click', () => {
-        const patch = {};
-        patch[which === 'b' ? 'kwB' : 'kwW'] = '';
-        setPref(patch);
-        kwReset();
-        ta.readOnly = true;
-        editBtn.textContent = '编辑';
-        ta.value = kwRaw(which);
-        kwSay('已恢复内置' + (which === 'b' ? '黑' : '白') + '名单。');
+      // 恢复默认（内置词库）
+      t.rst.addEventListener('click', () => {
+        editing = false;
+        t.ta.readOnly = true;
+        t.edit.textContent = '编辑';
+        kwSave(t, '');
+        kwSay('已恢复内置' + kwLabel(t) + '。');
       });
-    };
-    kwResetBtns(kwW, $('#kw-w-r'), $('#kw-w-e'), 'w');
-    kwResetBtns(kwB, $('#kw-b-r'), $('#kw-b-e'), 'b');
+    });
 
     /* ---------------- 自己接 AI（可选） ---------------- */
     const AI_KEY = 'i3c_aikey_v1';

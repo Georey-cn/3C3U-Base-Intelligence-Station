@@ -1735,6 +1735,12 @@
             border-bottom:1px solid #26272b;font-weight:600;cursor:pointer;flex:0 0 auto;user-select:none}
         .hd .t{font-size:13.5px}
         .hd .m{margin-left:auto;display:flex;gap:12px;font-size:11.5px;font-weight:400;color:#8d9096}
+        .hd #hide{font-size:13px;line-height:1;padding:0 2px}
+        .hd #hide:hover{color:#e9e9ea}
+        .mini{position:fixed;right:16px;bottom:16px;z-index:2147483000;background:#17181b;
+              border:1px solid #2b2c30;border-radius:999px;padding:5px 10px;font-size:10.5px;
+              color:#8d9096;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.45);user-select:none}
+        .mini:hover{color:#e9e9ea}
         .hd .sw{color:#6fb4ff;cursor:pointer}
         .pane{overflow:auto;max-height:calc(100vh - 80px)}
         .pane::-webkit-scrollbar,.feed::-webkit-scrollbar,.st::-webkit-scrollbar{width:6px}
@@ -1821,7 +1827,7 @@
       <div class="box" id="box">
         <div class="hd" id="hd">
           <span class="t" id="ttl">3C3U基地情报站</span>
-          <span class="m"><span id="fold">收起</span></span>
+          <span class="m"><span id="hide" title="隐藏面板">×</span><span id="fold">收起</span></span>
         </div>
         <div class="pane" id="pane">
           <div class="mod">
@@ -1901,7 +1907,8 @@
           </details>
         </div>
         <div class="ft" id="ft" title="点一下复制自检信息">3C3U基地情报站 · <b>v${VER}</b></div>
-      </div>`;
+      </div>
+      <div class="mini" id="mini" style="display:none" title="点这里把面板叫回来">3C3U</div>`;
 
     const $ = (s) => root.querySelector(s);
     const p0 = pref();
@@ -2229,9 +2236,10 @@
     };
     chanUi = (n) => {
       paintChan(true);
-      if (folded) {
+      if (folded || hiddenAll) {
         liveUnread += (n || 1);
         $('#ttl').textContent = '3C3U基地情报站 · ' + liveUnread + ' 新';
+        try { paintMini(); } catch (err) {}
       }
     };
     liveUiChat = () => { paintChat(); };
@@ -2278,8 +2286,22 @@
 
     // 收起 / 展开
     let folded = false;
+    let hiddenAll = false;            // 整个面板收进右下角的小胶囊
+    const setHiddenAll = (v) => {
+      hiddenAll = v;
+      $('#box').style.display = v ? 'none' : '';
+      $('#mini').style.display = v ? 'block' : 'none';
+      if (v) $('#mini').textContent = '3C3U' + (liveUnread ? ' · ' + liveUnread + ' 新' : '');
+      else { liveUnread = 0; paintMini(); }
+    };
+    const paintMini = () => {
+      $('#mini').textContent = '3C3U' + (liveUnread ? ' · ' + liveUnread + ' 新' : '');
+    };
+    $('#hide').addEventListener('click', (e) => { e.stopPropagation(); setHiddenAll(true); });
+    $('#mini').addEventListener('click', () => setHiddenAll(false));
+
     $('#hd').addEventListener('click', (e) => {
-      if (e.target.id === 'lvsw') return;
+      if (e.target.id === 'lvsw' || e.target.id === 'hide') return;
       folded = !folded;
       $('#box').classList.toggle('hid', folded);
       $('#fold').textContent = folded ? '展开' : '收起';

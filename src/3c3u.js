@@ -1791,9 +1791,12 @@
              box-shadow:0 12px 40px rgba(0,0,0,.55);color:#e9e9ea;
              font:13px/1.55 "Microsoft YaHei",-apple-system,sans-serif}
         .hd{display:flex;align-items:center;gap:8px;padding:10px 13px;background:#161719;
-            border-bottom:1px solid #26272b;font-weight:600;cursor:pointer;flex:0 0 auto;user-select:none}
-        .hd .t{font-size:13.5px}
-        .hd .m{margin-left:auto;display:flex;gap:12px;font-size:11.5px;font-weight:400;color:#8d9096}
+            border-bottom:1px solid #26272b;font-weight:600;cursor:move;flex:0 0 auto;
+            user-select:none;touch-action:none}
+        .hd.drag{cursor:grabbing}
+        .hd .t{font-size:13.5px;pointer-events:none}
+        .hd .m{margin-left:auto;display:flex;gap:12px;font-size:11.5px;font-weight:400;
+                color:#8d9096;cursor:pointer}
         .hd .sw{color:#6fb4ff;cursor:pointer}
         .pane{overflow:auto;max-height:calc(100vh - 80px)}
         .pane::-webkit-scrollbar,.feed::-webkit-scrollbar,.st::-webkit-scrollbar{width:6px}
@@ -2463,11 +2466,69 @@
       paintChat();
     });
 
+    /* ---------------- 拖动：按住标题栏挪走整块面板（收起成一条时也能拖） ---------------- */
+    const placePos = (l, t, save) => {
+      const w = host.offsetWidth || 360, h = host.offsetHeight || 40;
+      const mx = Math.max(0, window.innerWidth - w - 2);
+      const mt = Math.max(0, window.innerHeight - h - 2);
+      l = Math.round(Math.min(Math.max(2, l), mx));
+      t = Math.round(Math.min(Math.max(2, t), mt));
+      host.style.right = 'auto';
+      host.style.bottom = 'auto';
+      host.style.left = l + 'px';
+      host.style.top = t + 'px';
+      if (save) setPref({ pos: { l: l, t: t } });
+    };
+    const reclamp = () => {
+      if (!host.style.left) return;
+      const r = host.getBoundingClientRect();
+      placePos(r.left, r.top, false);
+    };
+
+    let hdDragged = false;
+    (() => {
+      const hd = $('#hd');
+      let on = false, moved = false, px = 0, py = 0, ol = 0, ot = 0;
+      hd.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        const r = host.getBoundingClientRect();
+        on = true; moved = false;
+        px = e.clientX; py = e.clientY; ol = r.left; ot = r.top;
+        hd.classList.add('drag');
+        try { hd.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+      hd.addEventListener('pointermove', (e) => {
+        if (!on) return;
+        const dx = e.clientX - px, dy = e.clientY - py;
+        if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+        moved = true;
+        placePos(ol + dx, ot + dy, false);
+      });
+      const end = (e) => {
+        if (!on) return;
+        on = false;
+        hd.classList.remove('drag');
+        try { hd.releasePointerCapture(e.pointerId); } catch (err) {}
+        if (!moved) return;
+        const r = host.getBoundingClientRect();
+        placePos(r.left, r.top, true);
+        hdDragged = true;   // 松手后浏览器还会补一个 click，别让它被当成「收起」
+      };
+      hd.addEventListener('pointerup', end);
+      hd.addEventListener('pointercancel', end);
+      // 记住上次拖到的位置
+      const p = pref().pos;
+      if (p && typeof p.l === 'number' && typeof p.t === 'number') placePos(p.l, p.t, false);
+      window.addEventListener('resize', reclamp);
+    })();
+
     // 收起 / 展开
     let folded = false;
 
     $('#hd').addEventListener('click', (e) => {
       if (e.target.id === 'lvsw') return;
+      if (hdDragged) { hdDragged = false; return; }
+      if (e.detail > 1) return;
       folded = !folded;
       $('#box').classList.toggle('hid', folded);
       $('#fold').textContent = folded ? '展开' : '收起';
@@ -2477,6 +2538,8 @@
         liveUnread = 0;
         $('#ttl').textContent = '3C3U基地情报站';
       }
+      // 收起/展开会改高度，贴边时把面板拉回可视区
+      reclamp();
     });
 
     /* ---------------- 导出 ---------------- */

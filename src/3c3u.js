@@ -1995,7 +1995,8 @@
               </div>
               <div class="kwb">
                 <button id="kw1-w-e" class="pri">编辑</button>
-                <button id="kw1-w-i">导入 TXT</button>
+                <button id="kw1-w-x">导出</button>
+                <button id="kw1-w-i">导入</button>
                 <button id="kw1-w-r">恢复默认</button>
               </div>
               <div class="kwt">黑名单<span class="sub">（出现即排除）</span>
@@ -2003,7 +2004,8 @@
               </div>
               <div class="kwb">
                 <button id="kw1-b-e" class="pri">编辑</button>
-                <button id="kw1-b-i">导入 TXT</button>
+                <button id="kw1-b-x">导出</button>
+                <button id="kw1-b-i">导入</button>
                 <button id="kw1-b-r">恢复默认</button>
               </div>
 
@@ -2013,7 +2015,8 @@
               </div>
               <div class="kwb">
                 <button id="kw2-w-e" class="pri">编辑</button>
-                <button id="kw2-w-i">导入 TXT</button>
+                <button id="kw2-w-x">导出</button>
+                <button id="kw2-w-i">导入</button>
                 <button id="kw2-w-r">恢复默认</button>
               </div>
               <div class="kwt">黑名单<span class="sub">（出现即排除）</span>
@@ -2021,7 +2024,8 @@
               </div>
               <div class="kwb">
                 <button id="kw2-b-e" class="pri">编辑</button>
-                <button id="kw2-b-i">导入 TXT</button>
+                <button id="kw2-b-x">导出</button>
+                <button id="kw2-b-i">导入</button>
                 <button id="kw2-b-r">恢复默认</button>
               </div>
 
@@ -2534,10 +2538,10 @@
 
     // 一张表 = 面板元素 + 作用域 + 白/黑
     const KW_TBL = [
-      { ta: $('#kw1-w'), edit: $('#kw1-w-e'), imp: $('#kw1-w-i'), rst: $('#kw1-w-r'), scope: 'c', kind: 'w' },
-      { ta: $('#kw1-b'), edit: $('#kw1-b-e'), imp: $('#kw1-b-i'), rst: $('#kw1-b-r'), scope: 'c', kind: 'b' },
-      { ta: $('#kw2-w'), edit: $('#kw2-w-e'), imp: $('#kw2-w-i'), rst: $('#kw2-w-r'), scope: 'h', kind: 'w' },
-      { ta: $('#kw2-b'), edit: $('#kw2-b-e'), imp: $('#kw2-b-i'), rst: $('#kw2-b-r'), scope: 'h', kind: 'b' }
+      { ta: $('#kw1-w'), edit: $('#kw1-w-e'), exp: $('#kw1-w-x'), imp: $('#kw1-w-i'), rst: $('#kw1-w-r'), scope: 'c', kind: 'w' },
+      { ta: $('#kw1-b'), edit: $('#kw1-b-e'), exp: $('#kw1-b-x'), imp: $('#kw1-b-i'), rst: $('#kw1-b-r'), scope: 'c', kind: 'b' },
+      { ta: $('#kw2-w'), edit: $('#kw2-w-e'), exp: $('#kw2-w-x'), imp: $('#kw2-w-i'), rst: $('#kw2-w-r'), scope: 'h', kind: 'w' },
+      { ta: $('#kw2-b'), edit: $('#kw2-b-e'), exp: $('#kw2-b-x'), imp: $('#kw2-b-i'), rst: $('#kw2-b-r'), scope: 'h', kind: 'b' }
     ];
     const kwKeyOf = (t) => KW_KEY[t.scope][t.kind];
     const kwLabel = (t) => KW_NAME[t.scope] + (t.kind === 'b' ? '黑名单' : '白名单');
@@ -2574,6 +2578,24 @@
         t.edit.textContent = '编辑';
         kwSave(t, t.ta.value);
         kwSay(kwLabel(t) + '已保存 ' + items.length + ' 个词，此后按新词表判定；已收录的记录不变。');
+      });
+
+      // 导出 TXT：把当前这份词表存成文件，改完还能导回来
+      t.exp.addEventListener('click', () => {
+        const name = '3C3U-' + KW_NAME[t.scope] + (t.kind === 'b' ? '-黑名单' : '-白名单') + '.txt';
+        const head = '# 3C3U基地情报站 · ' + kwLabel(t) + '\n' +
+          '# 每行一条；一行内可用英文逗号、中文逗号、顿号或空格分隔多个词；以 # 开头的整行为注释\n' +
+          (t.kind === 'b' ? '# 词条一经出现即整条排除，不参与计分\n'
+            : '# 词后可用 =数字 指定权重，未标注者按 5 分计\n');
+        const blob = new Blob([head + t.ta.value.replace(/\s+$/, '') + '\n'], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        kwSay('已导出「' + name + '」，改完再用「导入」放回来。');
       });
 
       // 导入 TXT → 直接生效

@@ -366,8 +366,11 @@
     let s = 0;
     for (const it of kw.white) if (text.indexOf(it.w) >= 0) s += it.s;
     if (findCoords(text).length) s += 6;
-    for (const w of CFG.negative) if (text.indexOf(w) >= 0) s -= 2;
-    if (text.replace(/\s/g, '').length < 6) s -= 3;
+    // 已经命中白名单的，说明是你要的词，别再拿负向词/过短去抵消它
+    if (!(s > 0)) {
+      for (const w of CFG.negative) if (text.indexOf(w) >= 0) s -= 2;
+      if (text.replace(/\s/g, '').length < 6) s -= 3;
+    }
     return s;
   }
 
@@ -1000,6 +1003,7 @@
     const coords = findCoords(text);
     const score = scoreText(text, isChat ? 'h' : 'c');
     const line = isChat ? CFG.chatThreshold : CFG.threshold;
+    if (score <= -90) return null;                    // 黑名单：整条排除，带坐标也不例外
     if (!coords.length && score < line) return null;
     return { coords, score };
   }
@@ -2046,8 +2050,9 @@
                 <b>两套词表互不影响</b>　频道与聊天各自独立判定，改动其一不会影响另一栏。
                 <b>TXT 格式说明</b>　每行一条，一行内可写多个词，以英文逗号、中文逗号、顿号或空格分隔；
                 以 # 开头的整行为注释，空行自动忽略。白名单中的词可在其后以“=”标注权重，例如 龙蛋=2；
-                未标注者按 5 分计，与帖子入选线相同，即单独出现一次即可入选。黑名单中的词一经出现即被排除，
-                不参与计分。四份词表须分别导入，导入后立即生效，已收录的记录不受影响。
+                未标注者按 5 分计，与帖子入选线相同，即单独出现一次即可入选，命中的词不会因句中另有“有人”“怎么”之类的负向词
+                或文字过短而被打回。黑名单中的词一经出现即整条排除，不参与计分，句中即使带坐标也不放行；黑名单优先于白名单判定。
+                四份词表须分别导入，导入后立即生效，已收录的记录不受影响。
               </div>
             </div>
           </details>

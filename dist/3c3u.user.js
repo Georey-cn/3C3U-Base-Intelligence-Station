@@ -2,7 +2,7 @@
 // @name         3C3U情报站
 // @name:en      3C3U Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.24
+// @version      0.8.25
 // @description  任何网页都能挂上右下角深色面板：3c3u.info 服务器聊天实时筛坐标/基地/物资；在 3C3U 频道页时再加上频道新帖那一路。要存档可导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Panel on any page: live-screens the 3C3U server chat for coordinates/intel, plus the QQ channel feed when you're on the channel page. Export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -28,7 +28,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.24';
+  const VER = '0.8.25';
   // 检查更新时要比对的线上脚本地址，build.py 会换成与书签一致的那几个源
   const UPD_URLS = ['https://georey-cn.github.io/3C3U-Intelligence-Station/dist/3c3u.user.js','https://fastly.jsdelivr.net/gh/georey-cn/3C3U-Intelligence-Station@latest/dist/3c3u.user.js','https://gcore.jsdelivr.net/gh/georey-cn/3C3U-Intelligence-Station@latest/dist/3c3u.user.js'];
 
@@ -391,8 +391,11 @@
     let s = 0;
     for (const it of kw.white) if (text.indexOf(it.w) >= 0) s += it.s;
     if (findCoords(text).length) s += 6;
-    for (const w of CFG.negative) if (text.indexOf(w) >= 0) s -= 2;
-    if (text.replace(/\s/g, '').length < 6) s -= 3;
+    // 已经命中白名单的，说明是你要的词，别再拿负向词/过短去抵消它
+    if (!(s > 0)) {
+      for (const w of CFG.negative) if (text.indexOf(w) >= 0) s -= 2;
+      if (text.replace(/\s/g, '').length < 6) s -= 3;
+    }
     return s;
   }
 
@@ -1025,6 +1028,7 @@
     const coords = findCoords(text);
     const score = scoreText(text, isChat ? 'h' : 'c');
     const line = isChat ? CFG.chatThreshold : CFG.threshold;
+    if (score <= -90) return null;                    // 黑名单：整条排除，带坐标也不例外
     if (!coords.length && score < line) return null;
     return { coords, score };
   }
@@ -2071,8 +2075,9 @@
                 <b>两套词表互不影响</b>　频道与聊天各自独立判定，改动其一不会影响另一栏。
                 <b>TXT 格式说明</b>　每行一条，一行内可写多个词，以英文逗号、中文逗号、顿号或空格分隔；
                 以 # 开头的整行为注释，空行自动忽略。白名单中的词可在其后以“=”标注权重，例如 龙蛋=2；
-                未标注者按 5 分计，与帖子入选线相同，即单独出现一次即可入选。黑名单中的词一经出现即被排除，
-                不参与计分。四份词表须分别导入，导入后立即生效，已收录的记录不受影响。
+                未标注者按 5 分计，与帖子入选线相同，即单独出现一次即可入选，命中的词不会因句中另有“有人”“怎么”之类的负向词
+                或文字过短而被打回。黑名单中的词一经出现即整条排除，不参与计分，句中即使带坐标也不放行；黑名单优先于白名单判定。
+                四份词表须分别导入，导入后立即生效，已收录的记录不受影响。
               </div>
             </div>
           </details>

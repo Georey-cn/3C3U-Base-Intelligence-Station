@@ -291,11 +291,57 @@
     return out;
   }
 
+  /* ======================= 关键词库（可编辑、可导入） ======================= */
+
+  // 默认白名单：把内置权重原样写出来，用户一打开就知道每个词值几分
+  const KW_W_DEF = (() => {
+    const g = {};
+    for (const w in CFG.keywords) (g[CFG.keywords[w]] = g[CFG.keywords[w]] || []).push(w + '=' + CFG.keywords[w]);
+    return Object.keys(g).map(Number).sort((a, b) => b - a)
+      .map((v) => '# ' + v + ' 分\n' + g[v].join(' ')).join('\n');
+  })();
+  const KW_B_DEF = '# 词条一经出现即排除整条\n' + CFG.drop.join('、');
+
+  const kwRaw = (which) => {
+    const v = pref()[which === 'b' ? 'kwB' : 'kwW'];
+    return (typeof v === 'string' && v.trim()) ? v : (which === 'b' ? KW_B_DEF : KW_W_DEF);
+  };
+
+  // 解析：每行一条，# 注释、空行忽略；逗号/顿号/分号/空格分隔；词后可用 =数字 指定权重
+  const parseKW = (txt) => {
+    const out = [];
+    String(txt || '').split(/\r?\n/).forEach((line) => {
+      const t = line.trim();
+      if (!t || t.charAt(0) === '#') return;
+      t.split(/[\s,，、;；]+/).forEach((tok) => {
+        if (!tok) return;
+        let w = tok, s = 5;
+        const i = tok.indexOf('=');
+        if (i > 0) {
+          const n = parseFloat(tok.slice(i + 1));
+          if (!isNaN(n)) { w = tok.slice(0, i); s = n; }
+        }
+        w = w.trim();
+        if (w) out.push({ w, s });
+      });
+    });
+    return out;
+  };
+
+  let KW = null;                     // 解析结果缓存，词表一改就清掉
+  const kwGet = () => {
+    if (KW) return KW;
+    KW = { white: parseKW(kwRaw('w')), black: parseKW(kwRaw('b')).map((x) => x.w) };
+    return KW;
+  };
+  const kwReset = () => { KW = null; };
+
   function scoreText(text) {
     if (!text) return -99;
-    for (const w of CFG.drop) if (text.indexOf(w) >= 0) return -99;
+    const kw = kwGet();
+    for (const w of kw.black) if (text.indexOf(w) >= 0) return -99;
     let s = 0;
-    for (const w in CFG.keywords) if (text.indexOf(w) >= 0) s += CFG.keywords[w];
+    for (const it of kw.white) if (text.indexOf(it.w) >= 0) s += it.s;
     if (findCoords(text).length) s += 6;
     for (const w of CFG.negative) if (text.indexOf(w) >= 0) s -= 2;
     if (text.replace(/\s/g, '').length < 6) s -= 3;
@@ -1121,14 +1167,14 @@
     doc.text('判定标准（本包如何筛选的）', { size: 32, bold: true });
     doc.gap(6);
     const kwGroups = {};
-    for (const w in CFG.keywords) (kwGroups[CFG.keywords[w]] = kwGroups[CFG.keywords[w]] || []).push(w);
+    kwGet().white.forEach((it) => (kwGroups[it.s] = kwGroups[it.s] || []).push(it.w));
     const kwLine = Object.keys(kwGroups).map(Number).sort((a, b) => b - a)
       .map((v) => '+' + v + ' ' + kwGroups[v].join('/')).join('，');
     [
-      '· 关键词加权：' + kwLine + '。',
+      '· 白名单词加权：' + (kwLine || '（空）') + '。',
       '· 正文里出现成对数字（如 880000 960000）再 +6。',
       '· 负向词（' + CFG.negative.slice(0, 6).join('/') + '…）每个 −2；正文不足 6 字 −3。',
-      '· 「' + CFG.drop.slice(0, 3).join('/') + '」这类交易帖直接剔除。',
+      '· 「' + kwGet().black.slice(0, 3).join('/') + '」这类词一经出现，整条直接剔除。',
       '· 过线分数：帖子 ' + CFG.threshold + ' 分，一个包最多 ' + CFG.maxPosts + ' 条。'
     ].concat(res.sources.info ? [
       '· 聊天按 ' + CFG.chatThreshold + ' 分过线（聊天口语化，线放低），每段带前后各 3 条上下文，并附同玩家更早的发言。'
@@ -1813,6 +1859,27 @@
         .aiout{display:none;margin:0;max-height:150px;overflow:auto;white-space:pre-wrap;
                word-break:break-all;background:#0c0d0e;border:1px solid #222327;border-radius:7px;
                padding:6px 7px;font:11.5px/1.55 inherit;color:#d7d8dc;cursor:copy}
+        .kw{border-top:1px solid #222327;padding:9px 12px 12px}
+        .kw summary{font-size:11px;color:#6fb4ff;cursor:pointer;outline:none;user-select:none}
+        .kwf{display:flex;flex-direction:column;gap:5px;margin-top:7px}
+        .kwt{font-size:11px;color:#c9cace}
+        .kwt .sub{font-size:10.5px;color:#8d9096;margin-left:3px}
+        .kwt textarea{display:block;width:100%;box-sizing:border-box;height:66px;margin-top:4px;
+                      resize:vertical;font:11.5px/1.55 inherit;padding:5px 6px;border:1px solid #33353a;
+                      border-radius:6px;background:#0c0d0e;color:#d7d8dc;outline:none;
+                      white-space:pre-wrap;word-break:break-all}
+        .kwt textarea[readonly]{background:#131417;color:#9a9da4;cursor:default}
+        .kwt textarea:focus{border-color:#3d6a9e}
+        .kwb{display:flex;gap:6px}
+        .kwb button{flex:1;padding:5px 0;border:0;border-radius:7px;background:#2a2c31;color:#d7d8dc;
+                    font:500 11.5px/1.4 inherit;cursor:pointer}
+        .kwb button:hover{background:#34363c}
+        .kwb button.pri{background:#21466f;color:#eaf3ff;font-weight:600}
+        .kwb button.pri:hover{background:#265180}
+        .kwst{font-size:10.5px;color:#8d9096;min-height:13px;line-height:1.5}
+        .kwst:empty{display:none}
+        .kwnote{font-size:10px;color:#8d9096;line-height:1.65}
+        .kwnote b{color:#b9bcc2;font-weight:600}
         .hid .pane{display:none}
       </style>
       <div class="box" id="box">
@@ -1894,6 +1961,35 @@
               <button id="ai-go">分析当前情报</button>
               <div class="aist" id="ai-st">支持 OpenAI 兼容的 chat/completions；地址填到 /v1 为止</div>
               <pre class="aiout" id="ai-out"></pre>
+            </div>
+          </details>
+
+          <details class="kw" id="kwwrap">
+            <summary>关键词库</summary>
+            <div class="kwf">
+              <div class="kwt">白名单<span class="sub">（命中即参与筛选）</span>
+                <textarea id="kw-w" spellcheck="false" readonly></textarea>
+              </div>
+              <div class="kwb">
+                <button id="kw-w-e" class="pri">编辑</button>
+                <button id="kw-w-i">导入 TXT</button>
+                <button id="kw-w-r">恢复默认</button>
+              </div>
+              <div class="kwt">黑名单<span class="sub">（出现即排除）</span>
+                <textarea id="kw-b" spellcheck="false" readonly></textarea>
+              </div>
+              <div class="kwb">
+                <button id="kw-b-e" class="pri">编辑</button>
+                <button id="kw-b-i">导入 TXT</button>
+                <button id="kw-b-r">恢复默认</button>
+              </div>
+              <div class="kwst" id="kw-st"></div>
+              <div class="kwnote">
+                <b>TXT 格式说明</b>　每行一条，一行内可写多个词，以英文逗号、中文逗号、顿号或空格分隔；
+                以 # 开头的整行为注释，空行自动忽略。白名单中的词可在其后以“=”标注权重，例如 龙蛋=2；
+                未标注者按 5 分计，与帖子入选线相同，即单独出现一次即可入选。黑名单中的词一经出现即被排除，
+                不参与计分。两份词表须分别导入，导入后立即生效，已收录的记录不受影响。
+              </div>
             </div>
           </details>
         </div>
@@ -2341,6 +2437,92 @@
       }
     });
 
+    /* ---------------- 关键词库（白/黑名单，可编辑、可导入 TXT） ---------------- */
+    const kwW = $('#kw-w'), kwB = $('#kw-b'), kwSt = $('#kw-st');
+    const kwSay = (t) => { kwSt.textContent = t || ''; };
+    kwW.value = kwRaw('w');
+    kwB.value = kwRaw('b');
+
+    // 编辑 / 保存：只影响此后的判定，已收录的记录不回改
+    const kwBind = (ta, btn, which) => {
+      let editing = false;
+      btn.addEventListener('click', () => {
+        if (!editing) {
+          editing = true;
+          ta.readOnly = false;
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+          btn.textContent = '保存';
+          kwSay('编辑中，改完点「保存」生效。');
+          return;
+        }
+        const items = parseKW(ta.value);
+        if (!items.length) { kwSay('内容为空或全部是注释行，未保存。'); return; }
+        editing = false;
+        ta.readOnly = true;
+        btn.textContent = '编辑';
+        const patch = {};
+        patch[which === 'b' ? 'kwB' : 'kwW'] = ta.value;
+        setPref(patch);
+        kwReset();
+        ta.value = kwRaw(which);
+        kwSay('已保存 ' + items.length + ' 个词，新帖按新词表判定；已收录的记录不变。');
+      });
+    };
+    kwBind(kwW, $('#kw-w-e'), 'w');
+    kwBind(kwB, $('#kw-b-e'), 'b');
+
+    // 导入 TXT：读文件 → 直接生效
+    const kwImport = (ta, which) => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.txt,text/plain';
+      inp.style.display = 'none';
+      document.body.appendChild(inp);
+      inp.addEventListener('change', () => {
+        const f = inp.files && inp.files[0];
+        if (!f) { inp.remove(); return; }
+        const fr = new FileReader();
+        fr.onload = () => {
+          const txt = String(fr.result || '');
+          const items = parseKW(txt);
+          if (!items.length) {
+            kwSay('「' + f.name + '」里没有读到词条（空文件或全是注释）。');
+          } else {
+            ta.value = txt.trim();
+            ta.readOnly = true;
+            const patch = {};
+            patch[which === 'b' ? 'kwB' : 'kwW'] = ta.value;
+            setPref(patch);
+            kwReset();
+            kwSay('已从「' + f.name + '」导入 ' + items.length + ' 个词并生效。');
+          }
+          inp.remove();
+        };
+        fr.onerror = () => { kwSay('读取文件失败。'); inp.remove(); };
+        fr.readAsText(f, 'utf-8');
+      });
+      inp.click();
+    };
+    $('#kw-w-i').addEventListener('click', () => kwImport(kwW, 'w'));
+    $('#kw-b-i').addEventListener('click', () => kwImport(kwB, 'b'));
+
+    // 恢复默认（内置词库）
+    const kwResetBtns = (ta, btn, editBtn, which) => {
+      btn.addEventListener('click', () => {
+        const patch = {};
+        patch[which === 'b' ? 'kwB' : 'kwW'] = '';
+        setPref(patch);
+        kwReset();
+        ta.readOnly = true;
+        editBtn.textContent = '编辑';
+        ta.value = kwRaw(which);
+        kwSay('已恢复内置' + (which === 'b' ? '黑' : '白') + '名单。');
+      });
+    };
+    kwResetBtns(kwW, $('#kw-w-r'), $('#kw-w-e'), 'w');
+    kwResetBtns(kwB, $('#kw-b-r'), $('#kw-b-e'), 'b');
+
     /* ---------------- 自己接 AI（可选） ---------------- */
     const AI_KEY = 'i3c_aikey_v1';
     const aiBase = $('#ai-base'), aiModel = $('#ai-model'), aiKey = $('#ai-key');
@@ -2355,8 +2537,7 @@
       try { STORE.set(AI_KEY, aiKey.value.trim()); } catch (e) {}
     });
 
-    const AI_SYS = '你是 Minecraft 服务器情报分析助手。用户会给你一份服务器里筛出来的情报列表（帖子 + 聊天）。' +
-      '请按「值不值得专门跑一趟」排序，逐条说明理由：物资价值、是否可能已被掏空、距离/风险、建议带什么。' +
+    const AI_SYS = '你是 Minecraft 服务器情报分析助手。用户会给你一份服务器里筛出来的情报列表（帖子 + 聊天）。' +      '请按「值不值得专门跑一趟」排序，逐条说明理由：物资价值、是否可能已被掏空、距离/风险、建议带什么。' +
       '坐标必须原样照抄，不许编造或推算；信息不足就写「需人工确认」。中文回答，控制在 15 行以内。';
 
     const aiText = () => {
@@ -2474,6 +2655,7 @@
         live, liveBoot, livePush, liveJudge, liveRender: paintChat,
         chanRender: paintChan, pollBoards, liveStart, liveStop, chatGo, chatHalt, syncStream,
         clogGet, clogSet, SESS, isChatOn: () => chatOn, isLiveOn: () => liveOn,
+        kwGet, parseKW, scoreText, kwRaw, kwReset,
         callAI, aiText, exportChan, exportChat, zipBlob, docxBlob, paintChanNow: paintChan,
       isChanLoading: () => chanLoading, chanBusyAt: () => chanBusyAt
       };

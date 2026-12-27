@@ -14,11 +14,11 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.8.23"
+VERSION = "0.8.24"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
-SLUG = "georey-cn/3C3U-Base-Intelligence-Station"
+SLUG = "georey-cn/3C3U-Intelligence-Station"
 
 # CDN 优先顺序（主域 cdn.jsdelivr.net 实测取不到内容，故不放第一位）
 CDN_HOSTS = [

@@ -66,6 +66,15 @@
   // 视频抽帧只有油猴版能保证：GM 取字节绕开跨域，blob 同源不污染 canvas
   const HAS_GM = typeof GM_xmlhttpRequest === 'function';
 
+  // 频道情报只能在本频道页取到（要借页面自己算的鉴权头）。
+  // 其它网页上照样挂面板，但只跑 3c3u.info 那一路。
+  const CHAN_URL = 'https://pd.qq.com/g/Minecraft3c3u';
+  const ON_CHAN = (() => {
+    try {
+      return location.hostname === 'pd.qq.com' && /^\/g\/minecraft3c3u/i.test(location.pathname);
+    } catch (e) { return false; }
+  })();
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   /* ====================== 从页面里拿帖子 ====================== */
@@ -1921,7 +1930,7 @@
               <span class="sw" id="lvsw">暂停</span>
             </div>
             <div class="feed" id="c1list"></div>
-            <div class="exp">
+            <div class="exp" id="exp1">
               <div class="row"><span class="lbl">时间</span>
                 <div class="chips" id="chips">
                   <div class="chip" data-m="today">今天</div>
@@ -2047,6 +2056,8 @@
       </div>`;
 
     const $ = (s) => root.querySelector(s);
+    // 不在频道页时，频道那栏只剩提示卡：导出控件（时间/格式/导出）没有可导的内容，藏掉更清爽
+    if (!ON_CHAN) { const e1 = $('#exp1'); if (e1) e1.style.display = 'none'; }
     const p0 = pref();
 
     const el = (tag, cls, text) => {
@@ -2222,6 +2233,18 @@
 
     let chanInit = false;
     const paintChan = (anchor) => {
+      // 不在频道页：这栏只留一张提示卡，点一下就把频道页打开
+      if (!ON_CHAN) {
+        feed1.textContent = '';
+        const hint = el('div', 'empty');
+        hint.textContent = '频道情报只能在本频道页取到。\n点这里打开：pd.qq.com/g/Minecraft3c3u';
+        hint.style.cursor = 'pointer';
+        hint.addEventListener('click', () => { try { window.open(CHAN_URL, '_blank'); } catch (e) {} });
+        feed1.appendChild(hint);
+        $('#c1st').textContent = '频道 · 需频道页';
+        $('#c1clr').style.display = 'none';
+        return;
+      }
       const h0 = feed1.scrollHeight, t0 = feed1.scrollTop;
       const atBottom = h0 - t0 - feed1.clientHeight < 24;   // 原本就贴在底部（看最新）
       feed1.textContent = '';
@@ -2366,8 +2389,11 @@
       $('#d1').classList.toggle('on', liveOn);
       $('#d2').classList.toggle('on', chatOn);
       const a = $('#lvsw');
-      a.textContent = liveOn ? '暂停' : '开始';
-      a.style.color = liveOn ? '#8d9096' : '#6fb4ff';
+      if (!ON_CHAN) { a.textContent = '去频道页'; a.style.color = '#6fb4ff'; }
+      else {
+        a.textContent = liveOn ? '暂停' : '开始';
+        a.style.color = liveOn ? '#8d9096' : '#6fb4ff';
+      }
       const c = $('#chsw');
       c.textContent = chatOn ? '暂停' : '开始';
       c.style.color = chatOn ? '#8d9096' : '#6fb4ff';
@@ -2396,6 +2422,11 @@
 
     $('#lvsw').addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!ON_CHAN) {          // 别的网页上按「去频道页」：直接开新标签页过去
+        try { window.open(CHAN_URL, '_blank'); } catch (err) {}
+        setSt(1, '频道情报要在 ' + CHAN_URL + ' 页面才能取到（已帮你打开）');
+        return;
+      }
       if (liveOn) { liveStop(); setSt(1, '已暂停'); }
       else { liveStart(); setSt(1, ''); }
       paintChan(false);          // 顶部提示跟着变：暂停后不再提示「上滑加载」
@@ -2547,6 +2578,11 @@
 
     $('#go1').addEventListener('click', async () => {
       if (busy1) return;
+      if (!ON_CHAN) {
+        setSt(1, '频道情报要在 ' + CHAN_URL + ' 页面才能导出');
+        paintChan(false);
+        return;
+      }
       let dir = null;
       if (fmt1 === 'dir') {
         if (!window.showDirectoryPicker) { setSt(1, '浏览器不支持，请选择其它格式'); return; }
@@ -2814,7 +2850,8 @@
     chanBoot();
     liveBoot();
     chatKillBoot();
-    if (p0.live !== false) liveStart();   // 先起跑再画：顶部提示要按 liveOn 决定显示「上滑加载」还是「已暂停」
+    // 频道那路只在频道页起；别的网页上 liveOn 保持 false，只跑 3c3u.info
+    if (ON_CHAN && p0.live !== false) liveStart();
     if (p0.chat !== false) chatGo();      // 聊天流单独起，和频道互不影响
     paintChan();
     paintChat();
@@ -2823,7 +2860,7 @@
     setTimeout(() => {
       try { if (liveOn && !chanEnd && feed1.scrollHeight <= feed1.clientHeight + 8) more(); } catch (e) {}
     }, 8000);
-    setSt(1, liveOn ? '' : '已暂停');
+    setSt(1, ON_CHAN ? (liveOn ? '' : '已暂停') : '频道情报需在频道页使用，本页只有 3c3u.info');
     setSt(2, chatOn ? '' : '已暂停');
 
     // 调试入口（加 ?i3cdebug=1 才暴露，供自动化测试与排错）

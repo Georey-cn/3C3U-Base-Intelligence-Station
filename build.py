@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.8.20"
+VERSION = "0.8.21"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -59,10 +59,12 @@ def header():
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.{SLUG.split('/')[0]}.3c3u
 // @version      {VERSION}
-// @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
-// @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
+// @description  任何网页都能挂上右下角深色面板：3c3u.info 服务器聊天实时筛坐标/基地/物资；在 3C3U 频道页时再加上频道新帖那一路。要存档可导出 PDF / ZIP / 文件夹 / Word / TXT
+// @description:en Panel on any page: live-screens the 3C3U server chat for coordinates/intel, plus the QQ channel feed when you're on the channel page. Export PDF / ZIP / folder / Word / TXT.
 // @author       {SLUG.split('/')[0]}
-// @match        https://pd.qq.com/g/Minecraft3c3u*
+// @match        *://*/*
+// @exclude      *://accounts.google.com/*
+// @exclude      *://login.microsoftonline.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -90,11 +92,11 @@ def check(src):
     bad = [w for w in BANNED if w in src]
     if bad:
         print("[!] src/3c3u.js 里出现了品牌词：" + "、".join(bad) + "（换成「AI 助手」这类通用说法）")
-    m = re.search(r"home:\s*'https://pd\.qq\.com/g/([^/']+)'", src)
+    m = re.search(r"home:\s*'(https://pd\.qq\.com/g/[^/']+)'", src)
     if not m:
         print("[!] 找不到 CFG.home，单帖链接会拼错")
-    elif ("@match        https://pd.qq.com/g/" + m.group(1)) not in header():
-        print("[!] CFG.home 的频道名和 @match 不一致")
+    elif ("const CHAN_URL = '" + m.group(1) + "'") not in src:
+        print("[!] CFG.home 和 CHAN_URL 不一致，非频道页的提示会指向错的地址")
     if re.search(r"const VER = '", src) is None:
         print("[!] src 里没有 const VER，面板版本号会空")
     return not bad
@@ -109,7 +111,6 @@ def build_loader():
     )
     js = r"""
 (function(){
-  if(location.hostname!=='pd.qq.com'){alert('请先打开 QQ 频道页面 pd.qq.com，再点击该书签。');return}
   if(document.getElementById('i3c-host')){alert('面板已经在页面上了；如果没看到，请刷新页面后再点一次。');return}
   var K='i3c_src_v2',U=[__URLS__],c=localStorage.getItem(K);
   function ver(t){var m=/@version\s+([0-9.]+)/.exec(t);return m?m[1]:'0'}

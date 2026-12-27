@@ -2,7 +2,7 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.13
+// @version      0.8.14
 // @description  打开 3C3U 频道页面就自动盯着：频道新帖和 3c3u.info 服务器聊天里冒出坐标/基地/物资，立刻列进右下角深色面板；要存档再导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Watch the 3C3U QQ channel and its live server chat, list coordinate/intel hits in a panel as they appear, and export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
@@ -22,12 +22,9 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  // 同一页面只跑一份：书签版和油猴版同时开也不会叠出两个面板
-  if (window.__i3c_on) return;
-  window.__i3c_on = true;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.13';
+  const VER = '0.8.14';
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -1756,12 +1753,6 @@
             border-bottom:1px solid #26272b;font-weight:600;cursor:pointer;flex:0 0 auto;user-select:none}
         .hd .t{font-size:13.5px}
         .hd .m{margin-left:auto;display:flex;gap:12px;font-size:11.5px;font-weight:400;color:#8d9096}
-        .hd #hide{font-size:13px;line-height:1;padding:0 2px}
-        .hd #hide:hover{color:#e9e9ea}
-        .mini{position:fixed;right:16px;bottom:16px;z-index:2147483000;background:#17181b;
-              border:1px solid #2b2c30;border-radius:999px;padding:5px 10px;font-size:10.5px;
-              color:#8d9096;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.45);user-select:none}
-        .mini:hover{color:#e9e9ea}
         .hd .sw{color:#6fb4ff;cursor:pointer}
         .pane{overflow:auto;max-height:calc(100vh - 80px)}
         .pane::-webkit-scrollbar,.feed::-webkit-scrollbar,.st::-webkit-scrollbar{width:6px}
@@ -1848,7 +1839,7 @@
       <div class="box" id="box">
         <div class="hd" id="hd">
           <span class="t" id="ttl">3C3U基地情报站</span>
-          <span class="m"><span id="hide" title="隐藏面板">×</span><span id="fold">收起</span></span>
+          <span class="m"><span id="fold">收起</span></span>
         </div>
         <div class="pane" id="pane">
           <div class="mod">
@@ -1928,8 +1919,7 @@
           </details>
         </div>
         <div class="ft" id="ft" title="点一下复制自检信息">3C3U基地情报站 · <b>v${VER}</b></div>
-      </div>
-      <div class="mini" id="mini" style="display:none" title="点这里把面板叫回来">3C3U</div>`;
+      </div>`;
 
     const $ = (s) => root.querySelector(s);
     const p0 = pref();
@@ -2257,10 +2247,9 @@
     };
     chanUi = (n) => {
       paintChan(true);
-      if (folded || hiddenAll) {
+      if (folded) {
         liveUnread += (n || 1);
         $('#ttl').textContent = '3C3U基地情报站 · ' + liveUnread + ' 新';
-        try { paintMini(); } catch (err) {}
       }
     };
     liveUiChat = () => { paintChat(); };
@@ -2307,22 +2296,9 @@
 
     // 收起 / 展开
     let folded = false;
-    let hiddenAll = false;            // 整个面板收进右下角的小胶囊
-    const setHiddenAll = (v) => {
-      hiddenAll = v;
-      $('#box').style.display = v ? 'none' : '';
-      $('#mini').style.display = v ? 'block' : 'none';
-      if (v) $('#mini').textContent = '3C3U' + (liveUnread ? ' · ' + liveUnread + ' 新' : '');
-      else { liveUnread = 0; paintMini(); }
-    };
-    const paintMini = () => {
-      $('#mini').textContent = '3C3U' + (liveUnread ? ' · ' + liveUnread + ' 新' : '');
-    };
-    $('#hide').addEventListener('click', (e) => { e.stopPropagation(); setHiddenAll(true); });
-    $('#mini').addEventListener('click', () => setHiddenAll(false));
 
     $('#hd').addEventListener('click', (e) => {
-      if (e.target.id === 'lvsw' || e.target.id === 'hide') return;
+      if (e.target.id === 'lvsw') return;
       folded = !folded;
       $('#box').classList.toggle('hid', folded);
       $('#fold').textContent = folded ? '展开' : '收起';

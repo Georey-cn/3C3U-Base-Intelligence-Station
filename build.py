@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.8.17"
+VERSION = "0.8.18"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -164,6 +164,10 @@ def main():
     ok = check(src)
     # 版本号单一来源：build.py 的 VERSION 覆盖 src 里的 VER，两边不会写岔
     src = re.sub(r"const VER = '[^']*';", "const VER = '%s';" % VERSION, src)
+    # 「检查更新」拉取的地址与书签同源（raw 在页面里会被 CORS 挡，不放进这一组）
+    user, repo = SLUG.split("/")
+    upd = ",".join("'" + u.format(user=user, repo=repo, slug=SLUG) + "'" for u in LOADER_SOURCES[:3])
+    src = src.replace("__UPD_URLS__", upd)
     us = build_userscript(src)
     loader = build_loader()
 

@@ -4,6 +4,8 @@
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
   const VER = '0.2.0';
+  // 检查更新时要比对的线上脚本地址，build.py 会换成与书签一致的那几个源
+  const UPD_URLS = [__UPD_URLS__];
 
   // 只在 ?i3cdebug=1 时暴露内部接口，避免污染页面 window
   const DEBUG = /[?&]i3cdebug=1/.test(location.search);
@@ -13,11 +15,6 @@
   const CFG = {
     guild: '671949794047867454',
     home: 'https://pd.qq.com/g/Minecraft3c3u',   // 频道首页，用来拼单帖链接
-    boards: [
-      { name: '日常讨论', id: '690665543' },
-      { name: '建造者', id: '716157573' },
-      { name: '教程科普', id: '690665729' }
-    ],
     // 权重越高越像"坐标情报"；要加词只改这里，重新 build 就生效
     keywords: {
       坐标: 5, 基地: 4, 自取: 4,
@@ -155,9 +152,6 @@
     return out.filter((e, i) => out.indexOf(e) === i).slice(0, 4);
   }
 
-  // 兼容旧名：只要「最像列表」的那一个
-  function pageScroller() { return scrollables()[0] || null; }
-
   // 推页面往下翻一页：轻推一下、立刻把页面滚回去，然后只等数据，不再来回滚
   // 这样背景不会一直上下跳
   async function pullOlder(ms) {
@@ -232,8 +226,8 @@
       ver: VER, url: location.href,
       store: feedStoreName(),
       items: f ? f.items.length : -1, fin: f ? f.isFinish : null, req: f ? f.requesting : null,
-      scrollers: sc, chan: chan.length, end: chanEnd, dry: chanDry, page: chanPageN,
-      live: liveOn, end2: chanEnd, dbg: dbg
+      scrollers: sc, chan: chan.length, end: chanEnd, page: chanPageN,
+      live: liveOn, dbg: dbg
     };
   }
 
@@ -1359,7 +1353,6 @@
   const chanSeen = new Set();
   const chanKill = new Set();
   let chanPageN = 0;                // 页面已加载到第几条（状态行用，不是去重集合）
-  let chanDry = 0;                  // 连续翻了几次没碰到新命中
   let chanEnd = false;
   let chanLoading = false;
   let chanBusyAt = 0;               // 最近一次真正在翻的时刻，给卡死看门狗用
@@ -1814,6 +1807,9 @@
         .ft{padding:7px 12px 9px;font-size:10.5px;color:#8d9096;text-align:center;
             border-top:1px solid #222327;background:#161719;flex:0 0 auto;user-select:none}
         .ft b{color:#8d9096;font-weight:600}
+        .ft .upd{margin-left:8px;color:#6fb4ff;cursor:pointer}
+        .ft .upd:hover{text-decoration:underline}
+        .ft .upd.dim{color:#8d9096;text-decoration:none}
         .dot{width:7px;height:7px;border-radius:50%;background:#4a4c52;flex:0 0 auto}
         .dot.on{background:#38d06a;box-shadow:0 0 0 3px rgba(56,208,106,.15)}
         .feed{height:198px;overflow:auto;background:#0c0d0e;border:1px solid #222327;
@@ -2040,7 +2036,7 @@
             </div>
           </details>
         </div>
-        <div class="ft" id="ft" title="点一下复制自检信息">3C3U基地情报站 · <b>v${VER}</b></div>
+        <div class="ft" id="ft" title="点一下复制自检信息"><span id="ftx">3C3U基地情报站 · <b>v${VER}</b></span><span class="upd" id="upd" title="点一下检查线上是否有新版本">检查更新</span></div>
       </div>`;
 
     const $ = (s) => root.querySelector(s);
@@ -2058,8 +2054,10 @@
       return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
         pad2(d.getHours()) + ':' + pad2(d.getMinutes());
     };
-    const copyText = (text, btn) => {
+    // silent=true 时不做「已复制」提示，由调用方自己管文案（版本行里有按钮，不能被整块覆盖）
+    const copyText = (text, btn, silent) => {
       const done = () => {
+        if (silent || !btn) return;
         const old = btn.textContent;
         btn.textContent = '已复制';
         setTimeout(() => { btn.textContent = old; }, 1200);
@@ -2228,7 +2226,7 @@
       const top = el('div', 'top' + (chanEnd || !liveOn ? ' blank' : ' act'), head);
       if (!head) top.style.display = 'none';
       if (liveOn) top.addEventListener('click', () => {
-        if (chanEnd) { chanEnd = false; chanDry = 0; }     // 到头了也给一次重试机会
+        if (chanEnd) { chanEnd = false; }     // 到头了也给一次重试机会
         more();
       });
       feed1.appendChild(top);
@@ -2275,7 +2273,7 @@
       if (!liveOn || moreBusy) return;
       if (e.deltaY < 0 && feed1.scrollTop <= 4) {
         e.preventDefault();
-        if (chanEnd) { chanEnd = false; chanDry = 0; }   // 到底了也能再试
+        if (chanEnd) { chanEnd = false; }   // 到底了也能再试
         more();
       }
     }, { passive: false });
@@ -2287,7 +2285,7 @@
       const y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
       if (y - feed1.__y > 24 && feed1.scrollTop <= 4) {
         feed1.__y = y;
-        if (chanEnd) { chanEnd = false; chanDry = 0; }
+        if (chanEnd) { chanEnd = false; }
         more();
       }
     }, { passive: true });
@@ -2383,7 +2381,7 @@
       e.stopPropagation();
       chan.length = 0;
       try { chanSeen.clear(); } catch (err) {}
-      chanPageN = 0; chanEnd = false; chanDry = 0; chanInit = false;
+      chanPageN = 0; chanEnd = false; chanInit = false;
       try { STORE.set(CHAN_KEY, []); } catch (err) { try { localStorage.removeItem(CHAN_KEY); } catch (e2) {} }
       paintChan(false);
       setSt(1, '频道记录已清空');
@@ -2399,13 +2397,58 @@
     // 点最底下那行版本号 = 复制自检信息，出问题直接把它发给我
     $('#ft').addEventListener('click', (e) => {
       e.stopPropagation();
+      if (e.target && e.target.id === 'upd') return;      // 右边的「检查更新」自己处理
       let t = '';
       try { t = JSON.stringify(selfReport(), null, 1); } catch (err) { t = '自检失败：' + err; }
-      copyText(t, $('#ft'));
-      $('#ft').textContent = '自检信息已复制，粘贴发给作者即可';
-      setTimeout(() => {
-        $('#ft').innerHTML = '3C3U基地情报站 · <b>v' + VER + '</b>';
-      }, 2600);
+      copyText(t, null, true);
+      const ftx = $('#ftx');
+      if (!ftx) return;
+      const old = ftx.innerHTML;
+      ftx.textContent = '自检信息已复制，粘贴发给作者即可';
+      setTimeout(() => { ftx.innerHTML = old; }, 2600);
+    });
+
+    // 版本号右边「检查更新」：拉线上脚本比 @version，多个源取最高
+    const updEl = $('#upd');
+    const verOf = (t) => { const m = /@version\s+([0-9.]+)/.exec(t || ''); return m ? m[1] : ''; };
+    const verGt = (a, b) => {
+      const x = String(a).split('.'), y = String(b).split('.');
+      for (let i = 0; i < 3; i++) {
+        const p = +x[i] || 0, q = +y[i] || 0;
+        if (p !== q) return p > q;
+      }
+      return false;
+    };
+    const grab = (u) => Promise.race([
+      fetch(u, { cache: 'no-store' }).then((r) => (r.ok ? r.text() : '')).catch(() => ''),
+      new Promise((res) => setTimeout(() => res(''), 6000))
+    ]);
+    let updBusy = false;
+    updEl.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (updBusy) return;
+      updBusy = true;
+      updEl.classList.remove('dim');
+      updEl.textContent = '检查中…';
+      let best = '';
+      try {
+        const all = await Promise.all(UPD_URLS.map(grab));
+        all.forEach((t) => {
+          const v = verOf(t);
+          if (v && (!best || verGt(v, best))) best = v;
+        });
+      } catch (err) {}
+      if (!best) {
+        updEl.textContent = '检查失败，稍后再试';
+        updEl.classList.add('dim');
+      } else if (verGt(best, VER)) {
+        updEl.textContent = '有新版 v' + best + (HAS_GM ? '，去油猴点「检查更新」' : '，刷新后重开书签');
+      } else {
+        updEl.textContent = '已是最新版本';
+        updEl.classList.add('dim');
+      }
+      updEl.title = '点一下重新检查';
+      updBusy = false;
     });
 
     // 聊天单独一个开关：只是不抓 3c3u.info，频道那边照常

@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.8.21"
+VERSION = "0.8.22"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -65,6 +65,8 @@ def header():
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
 // @exclude      *://login.microsoftonline.com/*
+// @updateURL    https://{SLUG.split('/')[0]}.github.io/{SLUG.split('/')[1]}/dist/3c3u.user.js
+// @downloadURL  https://{SLUG.split('/')[0]}.github.io/{SLUG.split('/')[1]}/dist/3c3u.user.js
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue

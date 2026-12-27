@@ -2,13 +2,15 @@
 // @name         3C3U基地情报站
 // @name:en      3C3U Base Intelligence Station
 // @namespace    io.github.georey-cn.3c3u
-// @version      0.8.21
+// @version      0.8.22
 // @description  任何网页都能挂上右下角深色面板：3c3u.info 服务器聊天实时筛坐标/基地/物资；在 3C3U 频道页时再加上频道新帖那一路。要存档可导出 PDF / ZIP / 文件夹 / Word / TXT
 // @description:en Panel on any page: live-screens the 3C3U server chat for coordinates/intel, plus the QQ channel feed when you're on the channel page. Export PDF / ZIP / folder / Word / TXT.
 // @author       georey-cn
 // @match        *://*/*
 // @exclude      *://accounts.google.com/*
 // @exclude      *://login.microsoftonline.com/*
+// @updateURL    https://georey-cn.github.io/3C3U-Base-Intelligence-Station/dist/3c3u.user.js
+// @downloadURL  https://georey-cn.github.io/3C3U-Base-Intelligence-Station/dist/3c3u.user.js
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -26,7 +28,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
-  const VER = '0.8.21';
+  const VER = '0.8.22';
   // 检查更新时要比对的线上脚本地址，build.py 会换成与书签一致的那几个源
   const UPD_URLS = ['https://georey-cn.github.io/3C3U-Base-Intelligence-Station/dist/3c3u.user.js','https://fastly.jsdelivr.net/gh/georey-cn/3C3U-Base-Intelligence-Station@latest/dist/3c3u.user.js','https://gcore.jsdelivr.net/gh/georey-cn/3C3U-Base-Intelligence-Station@latest/dist/3c3u.user.js'];
 

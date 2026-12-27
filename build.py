@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-3C3U 基地情报站 · 构建脚本
+3C3U 情报站 · 构建脚本
 一条命令生成全部产物：  python build.py
 
 读取  src/3c3u.js  （唯一真身，日常只改这个文件）
@@ -14,7 +14,7 @@ import re
 import sys
 
 # ============================ 改这里 ============================
-VERSION = "0.8.22"
+VERSION = "0.8.23"
 
 # ★ 发到 GitHub 前必改：<用户名>/<仓库名>
 #   例：  SLUG = "georey/Minecraft3c3u-intel"
@@ -55,8 +55,8 @@ def write(p, s):
 
 def header():
     return f"""// ==UserScript==
-// @name         3C3U基地情报站
-// @name:en      3C3U Base Intelligence Station
+// @name         3C3U情报站
+// @name:en      3C3U Intelligence Station
 // @namespace    io.github.{SLUG.split('/')[0]}.3c3u
 // @version      {VERSION}
 // @description  任何网页都能挂上右下角深色面板：3c3u.info 服务器聊天实时筛坐标/基地/物资；在 3C3U 频道页时再加上频道新帖那一路。要存档可导出 PDF / ZIP / 文件夹 / Word / TXT

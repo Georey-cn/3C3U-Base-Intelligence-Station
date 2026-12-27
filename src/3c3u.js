@@ -1,6 +1,9 @@
 (function () {
   'use strict';
   if (window.top !== window.self) return;
+  // 同一页面只跑一份：书签版和油猴版同时开也不会叠出两个面板
+  if (window.__i3c_on) return;
+  window.__i3c_on = true;
 
   // 版本号：build.py 构建时会用 build.py 顶部的 VERSION 覆盖这一行，保持单一来源
   const VER = '0.2.0';
